@@ -137,6 +137,9 @@ test("admin sees who has spent this turn's action budget", async () => {
     const own = await api(ctx, loyal.token, "GET", "/api/actions/status");
     assert.equal(own.json.actions_remaining, 0);
     assert.equal(own.json.actions_used, 2);
+    assert.ok(Array.isArray(own.json.log) && own.json.log.length >= 1);
+    assert.ok(own.json.log.every((entry) => entry.phase === "Logistics"));
+    assert.match(own.json.log[0].note, /^Fortify /);
 
     const mixed = await api(ctx, admin, "GET", "/api/actions/players");
     assert.equal(mixed.json.finished, 1);

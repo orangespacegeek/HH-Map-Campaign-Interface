@@ -3795,6 +3795,7 @@ function spendAction(meta, playerId, note) {
   entry.log.push({
     at: new Date().toISOString(),
     note: note || "action",
+    phase: meta.phase || "Logistics",
     remaining: cap - entry.used
   });
   return { ok: true, entry };
@@ -3810,6 +3811,7 @@ function refundAction(meta, playerId, note) {
   entry.log.push({
     at: new Date().toISOString(),
     note: note || "refund",
+    phase: meta.phase || "Logistics",
     remaining: actionsForTurn(meta, playerId, turn) - entry.used
   });
   return { ok: true, refunded: true, entry };
