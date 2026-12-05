@@ -297,6 +297,10 @@
 
   .site-header.menu-open .site-nav { display: flex; }
 
+  html[data-theme="journal-tactica"]:not(:has(#map)) .site-nav {
+    max-height: calc(100dvh - var(--header-height) - 4.5rem);
+  }
+
   .site-nav a,
   #nav-logout {
     width: 100%;
