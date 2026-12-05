@@ -227,6 +227,47 @@ html[data-theme="journal-tactica"] body {
   box-sizing: border-box;
 }
 
+/* The gold rule is a viewport bezel (fixed, inset 10px, inner line at 16px).
+   A document taller than the screen was scrolling through that rule, and the
+   sticky header pinned to the viewport top, above it. Non-map pages keep the
+   bezel and scroll inside it. The map keeps its own height lock. */
+html[data-theme="journal-tactica"]:not(:has(#map)) {
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  max-height: 100vh;
+  max-height: 100dvh;
+  overflow: hidden;
+  box-sizing: border-box;
+  padding:
+    max(20px, env(safe-area-inset-top, 0px))
+    max(18px, env(safe-area-inset-right, 0px))
+    max(20px, env(safe-area-inset-bottom, 0px))
+    max(18px, env(safe-area-inset-left, 0px));
+}
+
+html[data-theme="journal-tactica"]:not(:has(#map)) body {
+  height: 100%;
+  min-height: 0;
+  max-height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+html[data-theme="journal-tactica"]:not(:has(#map)) main {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
+html[data-theme="journal-tactica"]:not(:has(#map)) body > footer {
+  flex-shrink: 0;
+}
+
 html[data-theme="journal-tactica"] h1,
 html[data-theme="journal-tactica"] h2,
 html[data-theme="journal-tactica"] h3 {
@@ -312,6 +353,23 @@ html[data-theme="journal-tactica"] .join-banner {
 html[data-theme="journal-tactica"] .site-header {
   background: rgba(14, 11, 7, 0.94);
   border-bottom-color: #826230;
+}
+
+/* Panels that cover the page sit above the bezel so the rule does not
+   slice their header or footer. Motion and position stay on the page rules. */
+html[data-theme="journal-tactica"] .drawer,
+html[data-theme="journal-tactica"] .sheet,
+html[data-theme="journal-tactica"] .reset-overlay {
+  z-index: 90;
+}
+
+html[data-theme="journal-tactica"] .drawer {
+  height: 100dvh;
+  max-height: 100dvh;
+}
+
+html[data-theme="journal-tactica"] .toast {
+  z-index: 95;
 }
 
 html[data-theme="journal-tactica"]::before {
