@@ -569,7 +569,8 @@
     function reportButton(g) {
       if (!canEditGame(g)) return "";
       const id = esc(g.game_id);
-      return `<button type="button" data-edit="${id}" aria-label="Report battle #${id}" title="Report">Report</button>`;
+      const action = YourBattles.rowAction(g);
+      return `<button type="button" data-edit="${id}" aria-label="${action} battle #${id}" title="${action}">${action}</button>`;
     }
 
     function statusOf(g) {
@@ -828,7 +829,7 @@
         panel.innerHTML = "";
       }
       document.getElementById("drawer-title").textContent = g
-        ? (g.result_state === "disputed" ? `Battle #${g.game_id}` : `Report Battle #${g.game_id}`)
+        ? `${YourBattles.rowAction(g)} Battle #${g.game_id}`
         : "Log Battle";
       document.getElementById("f-id").value = g ? g.game_id : "";
       document.getElementById("f-turn").value = g ? g.turn : (meta.turn || 1);

@@ -79,6 +79,11 @@
     });
   }
 
+  // Unreported battles are still filed. Anything with a result is reviewed.
+  function rowAction(game) {
+    return isUnreported(game) ? "Report" : "Review";
+  }
+
   function showSection(role, playerId, forces) {
     if (role === "player") return true;
     if (role === "campaign_admin") return forceIdsForPlayer(forces, playerId).size > 0;
@@ -91,6 +96,7 @@
     isOwnBattle,
     opponentForce,
     isUnreported,
+    rowAction,
     isCurrentTurn,
     yourBattleRank,
     sortYourBattles,
