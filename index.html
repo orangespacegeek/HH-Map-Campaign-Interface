@@ -1156,18 +1156,20 @@
           groups[phase].push({ text: who ? who + " — " + note : note, at: item.at || "" });
         });
       });
-      (lists.forces || []).forEach((force) => {
-        if (!force || force.dest_sys_id == null || force.dest_sys_id === "") return;
-        if (String(force.status || "active").toLowerCase() !== "active") return;
-        const name = force.force_name || "A force";
-        const forceId = force.force_id == null ? "" : String(force.force_id);
-        const already = groups.Movement.some((entry) => {
-          const text = entry.text;
-          return text.indexOf(name) >= 0 || (forceId && text.indexOf("force " + forceId) >= 0);
+      if (lists.showPendingMoves) {
+        (lists.forces || []).forEach((force) => {
+          if (!force || force.dest_sys_id == null || force.dest_sys_id === "") return;
+          if (String(force.status || "active").toLowerCase() !== "active") return;
+          const name = force.force_name || "A force";
+          const forceId = force.force_id == null ? "" : String(force.force_id);
+          const already = groups.Movement.some((entry) => {
+            const text = entry.text;
+            return text.indexOf(name) >= 0 || (forceId && text.indexOf("force " + forceId) >= 0);
+          });
+          if (already) return;
+          groups.Movement.push({ text: name + " ordered to " + sysName(force.dest_sys_id), at: "" });
         });
-        if (already) return;
-        groups.Movement.push({ text: name + " ordered to " + sysName(force.dest_sys_id), at: "" });
-      });
+      }
       (lists.games || []).forEach((game) => {
         if (!game || Number(game.turn) !== turn) return;
         const mission = game.mission || "Battle";
@@ -1258,7 +1260,8 @@
         actionRows: actionRows,
         games: (lists && lists.games) || [],
         systems: (lists && lists.systems) || [],
-        forces: (lists && lists.forces) || []
+        forces: (lists && lists.forces) || [],
+        showPendingMoves: !!(window.SH && SH.isLoggedIn())
       });
       const phases = ["Muster", "Logistics", "Movement", "Battles"];
       host.innerHTML = phases.map((name) => {
