@@ -49,6 +49,7 @@
  *   POST /api/campaign/auto-advance    (campaign_admin) { enabled?: boolean, muster?: boolean }
  *   POST /api/campaign/theme           (campaign_admin) { theme: "current" | "journal-tactica" }
  *   POST /api/campaign/discord-test    (campaign_admin) post a test to the campaign Discord webhook
+ *   POST /api/campaign/movement-summary (campaign_admin) preview the Movement post; { send: true } posts it
  *   A past phase deadline, or every counted player being out of actions during
  *   Logistics, advances one phase. Ending Battles grants uncontested occupation
  *   before Campaign Turn scoring: +1 influence per active force of the only
@@ -83,8 +84,12 @@
  *   CORS_ORIGINS (optional comma-separated extra origins; same-origin is always allowed)
  *   DISCORD_FEEDBACK_WEBHOOK (optional; off when unset)
  *   DISCORD_CAMPAIGN_WEBHOOK (optional; off when unset). Phase starts, admin-added
- *     battles, a once-per-phase 24h deadline reminder, and the admin test button.
- *     Unset skips quietly. A webhook error never blocks a phase advance.
+ *     battles, a once-per-phase 24h deadline reminder, one Movement-concluded
+ *     summary per turn (meta.movement_summary_posted_turn), and the admin test
+ *     and preview buttons. Unset skips quietly. A webhook error never blocks
+ *     a phase advance.
+ *   PUBLIC_BASE_URL (optional http(s) origin). When set, the Movement summary
+ *     links to that site's campaign map. Unset omits the link. Not hardcoded.
  *   MAX_BODY_BYTES (default 1048576)
  *   RESTORE_MAX_BYTES (default 8388608) cap for backup preview and restore uploads
  *   PASSWORD_RESET_TTL_MS (default 72 hours) lifetime of a one-time set-password code
@@ -2177,6 +2182,18 @@ function occupationAppliedTurn(meta) {
 }
 
 /**
+ * Highest Campaign Turn whose Movement-concluded Discord summary was handled.
+ * A missing marker (older saves, or a reset meta) means none. Same rule as
+ * occupation_applied_turn: a later advance of this turn, or a restart, does
+ * not post the summary again.
+ */
+function movementSummaryPostedTurn(meta) {
+  const marked = Number(meta && meta.movement_summary_posted_turn);
+  if (!Number.isFinite(marked) || marked <= 0) return 0;
+  return marked;
+}
+
+/**
  * Uncontested occupation at the end of a Campaign Turn.
  * Active Loyalist or Traitor forces of only one side: +1 sys_loyal or
  * sys_traitor per force. Both sides present, or no active force of either
@@ -3999,6 +4016,8 @@ function voidUnfoughtBattles(forceIds, options) {
 function advanceCampaign(meta, options = {}) {
   const log = [];
   let scoredTurn = null;
+  let movementSummary = null;
+  let movementSummaryTurn = null;
   let systems = recomputeControllers(readCollection("systems"));
   let forces = readCollection("forces");
   let phase = meta.phase || "Logistics";
@@ -4019,8 +4038,30 @@ function advanceCampaign(meta, options = {}) {
       phase = "Movement";
       log.push("Advanced to Movement phase");
     } else if (phase === "Movement") {
+      const movementTurn = Number(turn) || 1;
+      const beforeForces = forces;
       forces = applyPendingMoves(forces);
       writeCollection("forces", forces);
+      if (movementSummaryPostedTurn(meta) >= movementTurn) {
+        log.push("Turn " + movementTurn + " movement summary: already posted");
+      } else {
+        try {
+          const report = collectMovementReport(beforeForces, forces, systems, movementTurn);
+          movementSummary = buildMovementSummaryDiscord(report, movementMapUrl());
+          movementSummaryTurn = movementTurn;
+          // Record the turn before the Discord call, in the same meta commit as
+          // the phase change. A failed or unset webhook does not clear it, and
+          // a retry of this turn cannot post a second summary.
+          meta.movement_summary_posted_turn = movementTurn;
+          const delivery = movementSummaryDelivery();
+          if (delivery === "post") log.push("Queued the movement summary for Discord");
+          else if (delivery === "unset") log.push("Movement summary skipped: DISCORD_CAMPAIGN_WEBHOOK is unset");
+          else log.push("Movement summary skipped: DISCORD_CAMPAIGN_WEBHOOK is not a Discord webhook URL");
+        } catch (err) {
+          movementSummary = null;
+          console.error("Movement summary failed: " + (err && err.message ? err.message : err));
+        }
+      }
       const assigned = assignBattles(turn);
       phase = "Battles";
       log.push("Applied pending moves; advanced to Battles phase");
@@ -4111,9 +4152,10 @@ function advanceCampaign(meta, options = {}) {
   }
 
   clearRestoreQuiet();
-  // One commit: occupation influence, occupation_applied_turn, scores, recovery,
-  // and the new turn land together. A crash retries the whole advance from
-  // the previous files instead of granting occupation twice.
+  // One commit: occupation influence, occupation_applied_turn, the movement
+  // summary marker, scores, recovery, and the new turn land together. A crash
+  // retries the whole advance from the previous files instead of granting
+  // occupation twice or posting the movement summary twice.
   writeDataFilesAtomically([
     { name: COLLECTIONS.systems.file, text: collectionText(systems) },
     { name: COLLECTIONS.forces.file, text: collectionText(forces) },
@@ -4124,6 +4166,11 @@ function advanceCampaign(meta, options = {}) {
     { turn, phase },
     options
   );
+  try {
+    if (movementSummary) queueMovementSummary(movementSummary, movementSummaryTurn);
+  } catch (err) {
+    console.error("Discord movement summary failed: " + (err && err.message ? err.message : err));
+  }
   try {
     queueDiscord(buildPhaseStartDiscord(meta));
   } catch (err) {
@@ -4575,7 +4622,48 @@ async function handleCampaign(req, res, parts, method) {
     return send(res, 200, { ok: true });
   }
 
-  return send(res, 404, { error: "Unknown campaign action. Use advance|begin|muster|status|set-phase|phase-deadline|auto-advance|theme|discord-test|reset" });
+  if (action === "movement-summary" && method === "POST") {
+    const gate = requireRole(auth, ["campaign_admin"]);
+    if (!gate.ok) return send(res, gate.status, { error: gate.error });
+    const body = (await readBody(req)) || {};
+    const meta = readCollection("meta");
+    const currentForces = readCollection("forces");
+    const preview = buildMovementSummaryDiscord(
+      collectMovementReport(
+        currentForces,
+        applyPendingMoves(currentForces),
+        recomputeControllers(readCollection("systems")),
+        meta.turn
+      ),
+      movementMapUrl()
+    );
+    if (body.send === true) {
+      if (!campaignWebhookUrl()) {
+        return send(res, 400, { error: "Discord campaign webhook is not configured", content: preview.content });
+      }
+      const banner = "**Preview** — not the official end-of-Movement post.\n";
+      const result = await postDiscordCampaign({ content: banner + preview.content, mentions: [] });
+      if (!result || !result.ok || result.skipped) {
+        return send(res, 502, { error: "The Discord webhook did not accept the movement preview", content: preview.content });
+      }
+      return send(res, 200, {
+        ok: true,
+        sent: true,
+        content: preview.content,
+        turn: Number(meta.turn) || 1,
+        phase: meta.phase || "Logistics"
+      });
+    }
+    return send(res, 200, {
+      ok: true,
+      sent: false,
+      content: preview.content,
+      turn: Number(meta.turn) || 1,
+      phase: meta.phase || "Logistics"
+    });
+  }
+
+  return send(res, 404, { error: "Unknown campaign action. Use advance|begin|muster|status|set-phase|phase-deadline|auto-advance|theme|discord-test|movement-summary|reset" });
 }
 
 function parsePhaseDeadline(value) {
@@ -4959,7 +5047,13 @@ function normalizeTheme(value) {
 }
 
 function publicMeta(meta) {
-  const hidden = new Set(["player_actions", "admin_pin", "next_player_id", "discord_deadline_reminder_key"]);
+  const hidden = new Set([
+    "player_actions",
+    "admin_pin",
+    "next_player_id",
+    "discord_deadline_reminder_key",
+    "movement_summary_posted_turn"
+  ]);
   const safe = {};
   Object.keys(meta || {}).forEach((key) => {
     if (hidden.has(key)) return;
@@ -5513,6 +5607,8 @@ function migrateLegacyPlaceName() {
 }
 
 const DISCORD_CONTENT_LIMIT = 2000;
+const MOVEMENT_SUMMARY_CAP = 15;
+const MOVEMENT_SUMMARY_LIMIT = 1900;
 const DISCORD_REMINDER_WINDOW_MS = 24 * 60 * 60 * 1000;
 let discordDelivery = Promise.resolve();
 let campaignWebhookWarned = false;
@@ -5603,6 +5699,237 @@ function openBattlesForTurn(turn) {
   return readCollection("games")
     .filter((game) => Number(game.turn) === Number(turn) && (game.result_state || "open") === "open")
     .sort((a, b) => Number(a.game_id) - Number(b.game_id));
+}
+
+function movementSummaryDelivery() {
+  const raw = String(process.env.DISCORD_CAMPAIGN_WEBHOOK || "").trim();
+  if (!raw) return "unset";
+  if (!campaignWebhookUrl()) return "invalid";
+  return "post";
+}
+
+let publicBaseUrlWarned = false;
+
+function warnPublicBaseUrl(message) {
+  if (publicBaseUrlWarned) return;
+  publicBaseUrlWarned = true;
+  console.warn(message);
+}
+
+// Optional link for the Movement summary. Empty when PUBLIC_BASE_URL is unset
+// or not a plain http(s) URL. The map path is not hardcoded to a host.
+function movementMapUrl() {
+  const raw = String(process.env.PUBLIC_BASE_URL || "").trim();
+  if (!raw) return "";
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch (err) {
+    warnPublicBaseUrl("PUBLIC_BASE_URL is set but is not a URL. Movement posts will omit the map link.");
+    return "";
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    warnPublicBaseUrl("PUBLIC_BASE_URL is set but is not an http(s) URL. Movement posts will omit the map link.");
+    return "";
+  }
+  if (parsed.username || parsed.password) {
+    warnPublicBaseUrl("PUBLIC_BASE_URL includes credentials. Movement posts will omit the map link.");
+    return "";
+  }
+  const base = raw.replace(/\/+$/, "");
+  if (/\/campaign_map\.html$/i.test(parsed.pathname)) return base;
+  return base + "/campaign_map.html";
+}
+
+function systemLabel(systemsById, sysId) {
+  const sys = systemsById.get(Number(sysId));
+  if (sys && sys.sys_name) return String(sys.sys_name);
+  if (sysId == null || sysId === "") return "Unknown system";
+  return "system " + sysId;
+}
+
+/**
+ * Forces that changed systems when pending moves resolved, plus where active
+ * Loyalist and Traitor forces stand afterwards. Names, legions, and systems
+ * only: notes, warlords, player names, and contacts are not copied.
+ */
+function collectMovementReport(beforeForces, afterForces, systems, turn) {
+  const systemsById = new Map();
+  (systems || []).forEach((sys) => {
+    if (sys && sys.sys_id != null) systemsById.set(Number(sys.sys_id), sys);
+  });
+  const afterById = new Map();
+  (afterForces || []).forEach((force) => {
+    if (force && force.force_id != null) afterById.set(Number(force.force_id), force);
+  });
+  const moves = [];
+  (beforeForces || []).forEach((before) => {
+    if (!before || before.status !== "active") return;
+    const after = afterById.get(Number(before.force_id)) || before;
+    const fromId = Number(before.sys_id);
+    const toId = Number(after.sys_id);
+    if (!Number.isInteger(toId) || toId <= 0) return;
+    if (fromId === toId) return;
+    const destination = systemsById.get(toId);
+    moves.push({
+      force_id: Number(before.force_id) || 0,
+      force_name: before.force_name || "",
+      legion: before.legion || "",
+      allegiance: before.allegiance || "",
+      from_name: systemLabel(systemsById, before.sys_id),
+      to_name: systemLabel(systemsById, toId),
+      to_sys_id: toId,
+      to_controller: destination ? normalizeController(destination) : ""
+    });
+  });
+  moves.sort((a, b) => {
+    const byTo = a.to_name.localeCompare(b.to_name);
+    if (byTo) return byTo;
+    const byName = String(a.force_name).localeCompare(String(b.force_name));
+    if (byName) return byName;
+    return a.force_id - b.force_id;
+  });
+
+  const presence = new Map();
+  (afterForces || []).forEach((force) => {
+    if (!force || force.status !== "active") return;
+    if (force.allegiance !== "Loyalist" && force.allegiance !== "Traitor") return;
+    const sid = Number(force.sys_id);
+    if (!Number.isInteger(sid) || sid <= 0) return;
+    if (!presence.has(sid)) {
+      const sys = systemsById.get(sid);
+      presence.set(sid, {
+        sys_id: sid,
+        sys_name: systemLabel(systemsById, sid),
+        controller: sys ? normalizeController(sys) : "",
+        loyalist: 0,
+        traitor: 0
+      });
+    }
+    presence.get(sid)[force.allegiance === "Loyalist" ? "loyalist" : "traitor"] += 1;
+  });
+  return {
+    turn: Number(turn) || 1,
+    moves,
+    presence: [...presence.values()]
+  };
+}
+
+function moveIsEnemyHeld(move) {
+  return (
+    (move.allegiance === "Loyalist" && move.to_controller === "Traitor") ||
+    (move.allegiance === "Traitor" && move.to_controller === "Loyalist")
+  );
+}
+
+function formatMovementMove(move, meetingIds) {
+  const name = sanitizeDiscordText(move.force_name || "Force");
+  const legion = String(move.legion || "").trim();
+  const legionText = legion ? sanitizeDiscordText(legion) : "";
+  const who = legionText ? name + " (" + legionText + ")" : name;
+  const flags = [];
+  if (moveIsEnemyHeld(move)) flags.push("enemy-held");
+  if (move.to_controller === "Contested") flags.push("contested");
+  if (meetingIds.has(Number(move.to_sys_id))) flags.push("battle likely");
+  const tail = flags.length ? " — " + flags.join(", ") : "";
+  return "• " + who + ": " + sanitizeDiscordText(move.from_name) + " → " + sanitizeDiscordText(move.to_name) + tail;
+}
+
+function formatContestedSystem(system) {
+  const flags = [];
+  if (system.controller === "Contested") flags.push("contested");
+  if (system.enemy_held) flags.push("enemy-held");
+  if (system.loyalist > 0 && system.traitor > 0) flags.push("battle likely");
+  const tail = flags.length ? " — " + flags.join(", ") : "";
+  return (
+    "• " +
+    sanitizeDiscordText(system.sys_name) +
+    " — Loyalist " +
+    system.loyalist +
+    ", Traitor " +
+    system.traitor +
+    tail
+  );
+}
+
+function contestedSystemsForSummary(report) {
+  const presence = new Map((report.presence || []).map((row) => [row.sys_id, row]));
+  const meetingIds = new Set(
+    (report.presence || []).filter((row) => row.loyalist > 0 && row.traitor > 0).map((row) => row.sys_id)
+  );
+  const listed = new Map();
+  function ensure(sysId, sysName, controller) {
+    if (listed.has(sysId)) return listed.get(sysId);
+    const known = presence.get(sysId);
+    const row = {
+      sys_id: sysId,
+      sys_name: known ? known.sys_name : sysName,
+      controller: known ? known.controller : controller || "",
+      loyalist: known ? known.loyalist : 0,
+      traitor: known ? known.traitor : 0,
+      enemy_held: false
+    };
+    listed.set(sysId, row);
+    return row;
+  }
+  (report.presence || []).forEach((row) => {
+    if (row.loyalist > 0 && row.traitor > 0) ensure(row.sys_id, row.sys_name, row.controller);
+  });
+  (report.moves || []).forEach((move) => {
+    const enemy = moveIsEnemyHeld(move);
+    const contested = move.to_controller === "Contested";
+    if (!enemy && !contested && !meetingIds.has(move.to_sys_id)) return;
+    const row = ensure(move.to_sys_id, move.to_name, move.to_controller);
+    if (enemy) row.enemy_held = true;
+  });
+  return [...listed.values()].sort((a, b) => a.sys_name.localeCompare(b.sys_name) || a.sys_id - b.sys_id);
+}
+
+function renderMovementSummary(turn, moves, systems, meetingIds, mapUrl, moveCap, systemCap) {
+  const lines = ["**Turn " + turn + " — Movement concluded**", ""];
+  if (!moves.length) lines.push("No forces changed systems.");
+  else {
+    lines.push("Major movements:");
+    const shown = moves.slice(0, Math.max(0, moveCap));
+    shown.forEach((move) => lines.push(formatMovementMove(move, meetingIds)));
+    const rest = moves.length - shown.length;
+    if (rest > 0) lines.push("and " + rest + " more");
+  }
+  if (systems.length) {
+    lines.push("");
+    lines.push("Contested systems:");
+    const shown = systems.slice(0, Math.max(0, systemCap));
+    shown.forEach((system) => lines.push(formatContestedSystem(system)));
+    const rest = systems.length - shown.length;
+    if (rest > 0) lines.push("and " + rest + " more");
+  }
+  if (mapUrl) {
+    lines.push("");
+    lines.push("Map: " + mapUrl);
+  }
+  return lines.join("\n");
+}
+
+function buildMovementSummaryDiscord(report, mapUrl) {
+  const source = report || {};
+  const moves = source.moves || [];
+  const systems = contestedSystemsForSummary(source);
+  const meetingIds = new Set(
+    (source.presence || []).filter((row) => row.loyalist > 0 && row.traitor > 0).map((row) => row.sys_id)
+  );
+  const turn = Number(source.turn) || 1;
+  let moveCap = Math.min(MOVEMENT_SUMMARY_CAP, moves.length);
+  let systemCap = Math.min(MOVEMENT_SUMMARY_CAP, systems.length);
+  let content = renderMovementSummary(turn, moves, systems, meetingIds, mapUrl || "", moveCap, systemCap);
+  while (content.length > MOVEMENT_SUMMARY_LIMIT && (moveCap > 0 || systemCap > 0)) {
+    if (moveCap >= systemCap && moveCap > 0) moveCap -= 1;
+    else systemCap -= 1;
+    content = renderMovementSummary(turn, moves, systems, meetingIds, mapUrl || "", moveCap, systemCap);
+  }
+  if (content.length > MOVEMENT_SUMMARY_LIMIT) {
+    content = content.slice(0, MOVEMENT_SUMMARY_LIMIT - 1) + "…";
+  }
+  return { content, mentions: [] };
 }
 
 function buildPhaseStartDiscord(meta, options) {
@@ -5723,6 +6050,19 @@ function queueDiscord(payload) {
     .catch((err) => {
       console.error("Discord campaign webhook failed: " + (err && err.message ? err.message : err));
     });
+}
+
+function queueMovementSummary(payload, turn) {
+  if (!payload || !payload.content) return;
+  const delivery = movementSummaryDelivery();
+  if (delivery !== "post") {
+    if (delivery === "unset") {
+      console.log("Movement summary skipped: DISCORD_CAMPAIGN_WEBHOOK is unset (turn " + turn + ")");
+    }
+    return;
+  }
+  console.log("Movement summary queued for turn " + turn);
+  queueDiscord(payload);
 }
 
 async function postDiscordWebhook(url, body) {
@@ -6740,4 +7080,10 @@ if (require.main === module) {
   }
 }
 
-module.exports = { evaluateDataDirectory };
+module.exports = {
+  evaluateDataDirectory,
+  collectMovementReport,
+  buildMovementSummaryDiscord,
+  movementSummaryPostedTurn,
+  movementMapUrl
+};

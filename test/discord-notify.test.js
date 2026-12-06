@@ -384,16 +384,23 @@ test("phase starts post the turn, phase, and deadline, and an unset webhook stay
     assert.equal(past.status, 200, JSON.stringify(past.json));
     assert.equal(past.json.advanced, true);
     assert.equal(past.json.phase, "Battles");
-    await waitForCount(hook, 2);
-    assert.match(hook.posts[1].content, /\*\*Turn 1 — Battles\*\* has started\./);
-    assert.match(hook.posts[1].content, /No open battles\./);
-    assert.match(hook.posts[1].content, /No deadline is set\./);
-    assertMentionsClosed(hook.posts[1]);
+    await waitFor(() => hook.posts.some((post) => /Battles\*\* has started/.test(post.content || "")));
+    const battlesPost = hook.posts.find((post) => /Battles\*\* has started/.test(post.content || ""));
+    assert.match(battlesPost.content, /\*\*Turn 1 — Battles\*\* has started\./);
+    assert.match(battlesPost.content, /No open battles\./);
+    assert.match(battlesPost.content, /No deadline is set\./);
+    assertMentionsClosed(battlesPost);
+    const concluded = hook.posts.find((post) => /Movement concluded/.test(post.content || ""));
+    assert.ok(concluded, joined(hook.posts));
+    assert.match(concluded.content, /No forces changed systems\./);
+    assert.equal(/Major movements:/.test(concluded.content), false);
+    await waitForQuiet(hook);
+    const posted = hook.posts.length;
 
     const quietAdvance = await api(quiet, quietAdmin, "POST", "/api/campaign/advance", {});
     assert.equal(quietAdvance.status, 200, JSON.stringify(quietAdvance.json));
     await sleep(250);
-    assert.equal(hook.posts.length, 2);
+    assert.equal(hook.posts.length, posted);
 
     const missing = await api(quiet, quietAdmin, "POST", "/api/campaign/discord-test", {});
     assert.equal(missing.status, 400, JSON.stringify(missing.json));
