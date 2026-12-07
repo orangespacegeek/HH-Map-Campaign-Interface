@@ -611,6 +611,17 @@
       color: var(--muted);
       line-height: 1.4;
     }
+    .movement-preview {
+      margin-top: var(--space-10);
+      white-space: pre-wrap;
+      font-family: inherit;
+      font-size: 0.8rem;
+      line-height: 1.45;
+      color: var(--text);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-md);
+      padding: 0.6rem 0.75rem;
+    }
     .turn-log .victory {
       color: var(--accent);
       font-weight: 600;
@@ -927,6 +938,8 @@
         <button type="button" id="btn-set-deadline">Set deadline</button>
         <button type="button" id="btn-clear-deadline">Clear deadline</button>
         <button type="button" id="btn-discord-test">Send test notification</button>
+        <button type="button" id="btn-movement-preview">Preview movement post</button>
+        <button type="button" id="btn-movement-preview-send">Send movement preview</button>
         <label class="deadline-toggle" for="auto-advance-done">
           <input type="checkbox" id="auto-advance-done" checked />
           Auto-advance when all players are done
@@ -2049,6 +2062,47 @@
         log.textContent = "Test notification sent.";
       } catch (err) {
         log.textContent = err.message || "Could not send the test notification";
+      } finally {
+        button.disabled = false;
+      }
+    });
+
+    function showMovementPreview(data, lead) {
+      const preview = document.getElementById("movement-preview");
+      const phase = data && data.phase ? data.phase : "";
+      const turn = data && data.turn ? data.turn : "";
+      const where = phase === "Movement"
+        ? "Pending movement post for turn " + turn + ":"
+        : "Movement post preview (phase is " + (phase || "unknown") + "; pending orders only):";
+      preview.hidden = false;
+      preview.textContent = (lead ? lead + "\n" : "") + where + "\n" + (data && data.content ? data.content : "");
+    }
+
+    document.getElementById("btn-movement-preview").addEventListener("click", async () => {
+      const log = document.getElementById("turn-log");
+      const button = document.getElementById("btn-movement-preview");
+      button.disabled = true;
+      try {
+        const data = await SH.previewMovementSummary(false);
+        showMovementPreview(data, "");
+        log.textContent = "Movement preview updated. Nothing was posted.";
+      } catch (err) {
+        log.textContent = err.message || "Could not preview the movement post";
+      } finally {
+        button.disabled = false;
+      }
+    });
+
+    document.getElementById("btn-movement-preview-send").addEventListener("click", async () => {
+      const log = document.getElementById("turn-log");
+      const button = document.getElementById("btn-movement-preview-send");
+      button.disabled = true;
+      try {
+        const data = await SH.previewMovementSummary(true);
+        showMovementPreview(data, "");
+        log.textContent = "Movement preview sent. It does not count as the official end-of-Movement post.";
+      } catch (err) {
+        log.textContent = err.message || "Could not send the movement preview";
       } finally {
         button.disabled = false;
       }

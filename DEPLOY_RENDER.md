@@ -22,7 +22,7 @@ Either use the blueprint or create a web service by hand.
 
 1. In the Render dashboard, choose **New → Blueprint**.
 2. Select this repo. Render reads `render.yaml`.
-3. When it asks for `CAMPAIGN_ADMIN_PASSWORD`, paste a long password you can store in a password manager. Leave `DISCORD_FEEDBACK_WEBHOOK`, `DISCORD_CAMPAIGN_WEBHOOK`, and `CORS_ORIGINS` blank unless you need them.
+3. When it asks for `CAMPAIGN_ADMIN_PASSWORD`, paste a long password you can store in a password manager. Leave `DISCORD_FEEDBACK_WEBHOOK`, `DISCORD_CAMPAIGN_WEBHOOK`, `PUBLIC_BASE_URL`, and `CORS_ORIGINS` blank unless you need them.
 4. Apply the blueprint. It creates a web service on plan `0.5c-512mb` with a disk named `campaign-data` mounted at `/var/data`, and sets `DATA_DIR=/var/data`.
 
 The disk and `DATA_DIR=/var/data` in `render.yaml` apply only when Render creates the service from this blueprint. A web service you create by hand does not read that file, so it does not get the disk or the variable unless you add them yourself.
@@ -61,7 +61,8 @@ Set these on the service, not in a committed file.
 | `CAMPAIGN_ADMIN_LOGIN` | `admin`, or another username |
 | `CAMPAIGN_ADMIN_PASSWORD` | the password you chose |
 | `DISCORD_FEEDBACK_WEBHOOK` | leave unset unless feedback should also post to Discord |
-| `DISCORD_CAMPAIGN_WEBHOOK` | leave unset unless phase, battle, and deadline reminders should post to Discord. Separate from the feedback webhook. |
+| `DISCORD_CAMPAIGN_WEBHOOK` | leave unset unless phase, battle, deadline, and Movement summaries should post to Discord. Separate from the feedback webhook. |
+| `PUBLIC_BASE_URL` | leave unset unless the Movement summary should link to the map. Set it to the service's public origin, such as `https://your-service.onrender.com`, with no webhook URL and no trailing path. |
 | `CORS_ORIGINS` | leave unset. The site only needs to call itself. |
 | `TRUST_PROXY` | `1`. Render is one proxy hop and appends the client address. The login limiter uses that address. Leave this unset on a machine that is not behind a proxy, or a client can pick their own limit by sending `X-Forwarded-For`. |
 | `ALLOW_EPHEMERAL_DATA` | Leave unset. Set to `1` only to override the production refusal when `DATA_DIR` is missing or points inside the app. The process logs a warning and will lose the campaign on the next deploy. |
@@ -142,6 +143,12 @@ Create the webhook:
 Players who want an @mention add their Discord user ID on **My account**. In Discord, enable Developer Mode, right-click their name, and choose **Copy User ID**. On a phone, turn Developer Mode on, then long-press their name. The ID is visible only to that player and the campaign admin. Posts mention only those saved IDs. They do not ping @everyone or roles.
 
 The channel is notified when a phase starts (including **Begin campaign**), when the admin adds a battle, and once in the 24 hours before a phase deadline. In the Battles phase the phase-start post lists open battles, and the reminder mentions players who still have an unreported battle.
+
+When Movement ends, by **Advance phase** or by the deadline, the channel also gets one summary for that turn: forces that changed systems, named with their legion, from system to system. Moves into a contested or enemy-held system are flagged, and any system where opposing forces then meet is listed with a Loyalist and Traitor count. The summary uses force names, legions, and system names only. It does not include player names, account names, contact details, invite codes, or notes. `meta.movement_summary_posted_turn` records the turn so a restart or a second advance of the same turn does not post it again. If `DISCORD_CAMPAIGN_WEBHOOK` is unset, that post is skipped and a line is written to the log. A Discord error does not undo the phase change.
+
+Set `PUBLIC_BASE_URL` to the site's public origin (for example the Render service URL, with no trailing path) if the summary should link to the map. Leave it unset and the post has no link. Do not put a webhook URL in that variable.
+
+**Preview movement post** on the dashboard shows the text and does not post it. **Send movement preview** posts that text with a preview banner. Neither one marks the turn as already summarised.
 
 ## Health
 

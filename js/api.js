@@ -937,6 +937,20 @@
     return data;
   }
 
+  async function previewMovementSummary(send) {
+    await probe();
+    if (mode !== "server") throw new Error("Discord notifications need the campaign server");
+    const res = await fetch(apiBase() + "/api/campaign/movement-summary", {
+      method: "POST",
+      headers: authHeaders(),
+      credentials: "include",
+      body: JSON.stringify({ send: !!send })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "Could not preview the movement post");
+    return data;
+  }
+
   async function roster() {
     await probe();
     if (mode !== "server") {
@@ -1258,6 +1272,7 @@
     setAutoAdvance,
     setMusterAutoAdvance,
     sendDiscordTest,
+    previewMovementSummary,
     actionsStatus,
     roster,
     playerActions,
