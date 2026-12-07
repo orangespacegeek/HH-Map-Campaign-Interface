@@ -162,12 +162,35 @@
       cursor: pointer;
     }
     .deadline-editor .admin-hint { flex: 1 1 100%; margin-top: 0; }
+    .deadline-field {
+      flex: 1 1 14rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.3rem;
+      min-width: 0;
+    }
+    .deadline-field label { flex: none; width: auto; }
+    .deadline-field input {
+      width: 100%;
+      flex: none;
+      color-scheme: dark;
+    }
+    .deadline-editor input[type="checkbox"] {
+      flex: 0 0 auto;
+      width: 1.15rem;
+      height: 1.15rem;
+      min-width: 0;
+      min-height: 0;
+      margin: 0;
+      padding: 0;
+    }
     .deadline-editor button:hover,
     .deadline-editor button:focus-visible { border-color: var(--accent); }
     .deadline-editor button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     @media (max-width: 719px) {
       .deadline-editor button,
-      .deadline-editor input { width: 100%; }
+      .deadline-editor input:not([type="checkbox"]),
+      .deadline-field { width: 100%; flex-basis: 100%; }
     }
 
     .turn-panel {
@@ -358,6 +381,72 @@
     .phase-step.done {
       border-color: var(--success-line);
       color: var(--success-ink);
+    }
+    .phase-action-log { margin: 0.15rem 0 0.9rem; }
+    .phase-action-log-title {
+      margin: 0 0 0.4rem;
+      font-size: 0.78rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .phase-log-section {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      background: var(--panel-2);
+      margin-bottom: 0.4rem;
+    }
+    .phase-log-section.is-current { border-color: var(--accent); }
+    .phase-log-section summary {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      min-height: 48px;
+      padding: 0.65rem 0.8rem;
+      cursor: pointer;
+      list-style: none;
+      font-style: normal;
+      font-weight: 700;
+    }
+    .phase-log-section summary::-webkit-details-marker { display: none; }
+    .phase-log-section summary::before {
+      content: "";
+      flex: 0 0 auto;
+      width: 0.55rem;
+      height: 0.55rem;
+      margin-right: 0.15rem;
+      border-right: 2px solid var(--accent);
+      border-bottom: 2px solid var(--accent);
+      transform: rotate(-45deg);
+    }
+    .phase-log-section[open] summary::before { transform: rotate(45deg); }
+    .phase-log-section summary:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    .phase-log-name { flex: 1; font-size: 1rem; }
+    .phase-log-count {
+      color: var(--muted);
+      font-size: 0.85rem;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .phase-log-entries {
+      list-style: none;
+      margin: 0;
+      padding: 0 0.8rem 0.7rem;
+    }
+    .phase-log-entries li {
+      padding: 0.5rem 0;
+      border-top: 1px solid var(--line);
+      font-size: 0.92rem;
+      line-height: 1.4;
+    }
+    .phase-log-empty {
+      margin: 0;
+      padding: 0 0.8rem 0.8rem;
+      color: var(--muted);
+      font-size: 0.88rem;
     }
     .action-roster {
       margin: 0.15rem 0 0.9rem;
@@ -787,6 +876,10 @@
         <div class="phase-step" data-phase="Movement">Movement</div>
         <div class="phase-step" data-phase="Battles">Battles</div>
       </div>
+      <section class="phase-action-log" id="phase-action-log" aria-labelledby="phase-action-log-title">
+        <p class="phase-action-log-title" id="phase-action-log-title">Phase actions</p>
+        <div id="phase-action-log-body"></div>
+      </section>
       <div class="muster-roster" id="muster-roster" data-role="campaign_admin" hidden>
         <p class="muster-balance" id="muster-balance"></p>
         <p class="muster-hint">Active players only. Someone who still needs a side is listed, and is not counted in the balance.</p>
@@ -823,8 +916,14 @@
         <p class="admin-hint">Visitors see this style unless they choose their own in the header menu. That choice stays in this browser only.</p>
       </div>
       <div class="deadline-editor" data-role="campaign_admin">
-        <label for="phase-ends-at">Phase ends at</label>
-        <input type="datetime-local" id="phase-ends-at" />
+        <div class="deadline-field">
+          <label for="phase-ends-date">Phase ends</label>
+          <input type="date" id="phase-ends-date" autocomplete="off" aria-describedby="deadline-time-hint" />
+        </div>
+        <div class="deadline-field">
+          <label for="phase-ends-time">Time</label>
+          <input type="time" id="phase-ends-time" value="00:00" step="60" autocomplete="off" aria-describedby="deadline-time-hint" />
+        </div>
         <button type="button" id="btn-set-deadline">Set deadline</button>
         <button type="button" id="btn-clear-deadline">Clear deadline</button>
         <button type="button" id="btn-discord-test">Send test notification</button>
@@ -836,7 +935,7 @@
           <input type="checkbox" id="auto-advance-muster" />
           Auto-advance out of Muster when the deadline passes
         </label>
-        <p class="admin-hint">Times are in your local time zone. When the deadline is reached the phase advances once, and the deadline is cleared. Clearing it turns the time trigger off. The actions toggle applies in Logistics only. Muster stays put until you begin the campaign, unless you turn on the Muster deadline. Open battles are not voided. At the Battles deadline, an unreported battle is flagged No report, pending admin confirmation, and the loss is not applied until you confirm it. Send test notification posts to the campaign Discord channel and does not mention anyone.</p>
+        <p class="admin-hint" id="deadline-time-hint">Times are in your local time zone. A date alone is midnight (00:00). When the deadline is reached the phase advances once, and the deadline is cleared. Clearing it turns the time trigger off. The actions toggle applies in Logistics only. Muster stays put until you begin the campaign, unless you turn on the Muster deadline. Open battles are not voided. At the Battles deadline, an unreported battle is flagged No report, pending admin confirmation, and the loss is not applied until you confirm it. Send test notification posts to the campaign Discord channel and does not mention anyone.</p>
       </div>
       <p class="admin-hint" data-role="campaign_admin">Muster is sign-up: players join, pick a side, and name two forces. Begin campaign locks that roster and starts Turn 1 in Logistics. After that, advance follows Logistics, then Movement, then Battles. Ending the Battles phase scores the turn and starts the next Logistics phase. Open, pending, or disputed battles block that step until they are resolved, or you confirm voiding them. Set phase jumps without those side effects. Reset returns the campaign to Muster with two strength-3 forces per player and keeps accounts. A player with no starting system is placed in a system their side controls. Restore from backup replaces the campaign with a downloaded file after you review the summary and type RESTORE.</p>
       <div class="turn-log" id="turn-log"></div>
@@ -994,6 +1093,196 @@
         "T" + pad(date.getHours()) + ":" + pad(date.getMinutes());
     }
 
+    function deadlineInstant(dateStr, timeStr) {
+      const date = String(dateStr == null ? "" : dateStr).trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+      let time = String(timeStr == null ? "" : timeStr).trim();
+      if (!time) time = "00:00";
+      const match = /^(\d{2}):(\d{2})/.exec(time);
+      if (!match) return null;
+      const when = new Date(date + "T" + match[1] + ":" + match[2]);
+      if (Number.isNaN(when.getTime())) return null;
+      return when.toISOString();
+    }
+
+    function deadlineFields(iso) {
+      const local = localDeadlineInput(iso);
+      if (!local || local.indexOf("T") < 0) return { date: "", time: "00:00" };
+      return { date: local.slice(0, 10), time: local.slice(11, 16) || "00:00" };
+    }
+
+    function actionPhase(item) {
+      const phases = ["Muster", "Logistics", "Movement", "Battles"];
+      if (item && phases.includes(item.phase)) return item.phase;
+      const text = String((item && item.note) || "");
+      if (/^(Fortify|Reinforce|Generate)\b/.test(text)) return "Logistics";
+      if (/^(Move|Hold)\b/.test(text)) return "Movement";
+      return "";
+    }
+
+    function phaseActionEntries(meta, options) {
+      const phases = ["Muster", "Logistics", "Movement", "Battles"];
+      const turn = Number(meta && meta.turn) || 1;
+      const current = phases.includes(meta && meta.phase) ? meta.phase : "Logistics";
+      const groups = { Muster: [], Logistics: [], Movement: [], Battles: [] };
+      const lists = options || {};
+      const systems = lists.systems || [];
+      function sysName(id) {
+        const row = systems.find((system) => Number(system.sys_id) === Number(id));
+        return row && row.sys_name ? row.sys_name : (id ? "System " + id : "a system");
+      }
+      const phaseLog = Array.isArray(meta && meta.phase_log) ? meta.phase_log : [];
+      phaseLog.forEach((entry) => {
+        if (!entry || !entry.from) return;
+        if (Number(entry.from.turn) !== turn) return;
+        const phase = entry.from.phase;
+        if (!phases.includes(phase)) return;
+        const notes = Array.isArray(entry.notes) ? entry.notes : [];
+        notes.forEach((note) => {
+          const text = String(note || "").trim();
+          if (!text) return;
+          groups[phase].push({ text: text, at: entry.at || "" });
+        });
+      });
+      const rows = lists.actionRows || [];
+      rows.forEach((row) => {
+        const who = row && row.display_name ? String(row.display_name).trim() : "";
+        const log = row && Array.isArray(row.log) ? row.log : [];
+        log.forEach((item) => {
+          if (!item) return;
+          const phase = actionPhase(item);
+          if (!phases.includes(phase)) return;
+          const note = String(item.note || "Action").trim();
+          groups[phase].push({ text: who ? who + " — " + note : note, at: item.at || "" });
+        });
+      });
+      if (lists.showPendingMoves) {
+        (lists.forces || []).forEach((force) => {
+          if (!force || force.dest_sys_id == null || force.dest_sys_id === "") return;
+          if (String(force.status || "active").toLowerCase() !== "active") return;
+          const name = force.force_name || "A force";
+          const forceId = force.force_id == null ? "" : String(force.force_id);
+          const already = groups.Movement.some((entry) => {
+            const text = entry.text;
+            return text.indexOf(name) >= 0 || (forceId && text.indexOf("force " + forceId) >= 0);
+          });
+          if (already) return;
+          groups.Movement.push({ text: name + " ordered to " + sysName(force.dest_sys_id), at: "" });
+        });
+      }
+      (lists.games || []).forEach((game) => {
+        if (!game || Number(game.turn) !== turn) return;
+        const mission = game.mission || "Battle";
+        const result = game.result ? resultLabel(game.result) : "";
+        const line = "Battle #" + (game.game_id == null ? "—" : game.game_id) +
+          " · " + mission + " at " + sysName(game.sys_id) +
+          (result ? " · " + result : "");
+        groups.Battles.push({ text: line, at: game.played_on || "" });
+      });
+      phases.forEach((phase) => {
+        groups[phase].sort((a, b) => {
+          const left = a.at ? String(a.at) : "9999";
+          const right = b.at ? String(b.at) : "9999";
+          return left.localeCompare(right);
+        });
+      });
+      return { current: current, groups: groups };
+    }
+
+    function readPhaseLogOpen() {
+      try {
+        const raw = localStorage.getItem("sh-phase-log-open");
+        const parsed = raw ? JSON.parse(raw) : null;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+        return parsed;
+      } catch (err) {
+        return {};
+      }
+    }
+
+    function phaseLogIsOpen(phase, current) {
+      const saved = readPhaseLogOpen();
+      if (Object.prototype.hasOwnProperty.call(saved, phase)) return saved[phase] === true;
+      return phase === current;
+    }
+
+    function rememberPhaseLog(phase, open) {
+      const saved = readPhaseLogOpen();
+      saved[phase] = !!open;
+      try {
+        localStorage.setItem("sh-phase-log-open", JSON.stringify(saved));
+      } catch (err) {}
+    }
+
+    function entryCountLabel(count) {
+      const n = Number(count) || 0;
+      return n === 1 ? "1 entry" : n + " entries";
+    }
+
+    async function loadPhaseActionRows(meta, players) {
+      if (!window.SH || SH.mode !== "server" || !SH.isLoggedIn()) return [];
+      let status;
+      try {
+        status = await SH.actionsStatus();
+      } catch (err) {
+        return [];
+      }
+      const turn = Number(meta && meta.turn) || 1;
+      if (SH.role === "campaign_admin" && status && status.player_actions && typeof status.player_actions === "object") {
+        return Object.keys(status.player_actions).map((id) => {
+          const entry = status.player_actions[id];
+          if (!entry || Number(entry.turn) !== turn) return null;
+          const player = (players || []).find((row) => Number(row.player_id) === Number(id));
+          return {
+            display_name: player ? (player.display_name || "") : "",
+            log: Array.isArray(entry.log) ? entry.log : []
+          };
+        }).filter(Boolean);
+      }
+      if (SH.role === "player" && status && Array.isArray(status.log)) {
+        return [{ display_name: "", log: status.log }];
+      }
+      return [];
+    }
+
+    async function renderPhaseActionLog(meta, lists) {
+      const host = document.getElementById("phase-action-log-body");
+      const title = document.getElementById("phase-action-log-title");
+      if (!host) return;
+      const turn = Number(meta && meta.turn) || 1;
+      if (title) {
+        title.textContent = meta && meta.phase === "Muster"
+          ? "Muster phase actions"
+          : "Turn " + turn + " phase actions";
+      }
+      const actionRows = await loadPhaseActionRows(meta, lists && lists.players);
+      const grouped = phaseActionEntries(meta, {
+        actionRows: actionRows,
+        games: (lists && lists.games) || [],
+        systems: (lists && lists.systems) || [],
+        forces: (lists && lists.forces) || [],
+        showPendingMoves: !!(window.SH && SH.isLoggedIn())
+      });
+      const phases = ["Muster", "Logistics", "Movement", "Battles"];
+      host.innerHTML = phases.map((name) => {
+        const entries = grouped.groups[name] || [];
+        const open = phaseLogIsOpen(name, grouped.current);
+        const body = entries.length
+          ? '<ul class="phase-log-entries">' + entries.map((entry) => "<li>" + escDash(entry.text) + "</li>").join("") + "</ul>"
+          : '<p class="phase-log-empty">No actions recorded.</p>';
+        return '<details class="phase-log-section' + (name === grouped.current ? " is-current" : "") +
+          '" data-phase="' + escDash(name) + '"' + (open ? " open" : "") + ">" +
+          "<summary><span class=\"phase-log-name\">" + escDash(name) + "</span>" +
+          "<span class=\"phase-log-count\">" + escDash(entryCountLabel(entries.length)) + "</span></summary>" +
+          body + "</details>";
+      }).join("");
+      host.querySelectorAll(".phase-log-section").forEach((el) => {
+        el.addEventListener("toggle", () => {
+          rememberPhaseLog(el.dataset.phase, el.open);
+        });
+      });
+    }
+
     function renderDeadline() {
       const row = document.getElementById("phase-deadline");
       const value = document.getElementById("phase-deadline-value");
@@ -1037,9 +1326,13 @@
       document.getElementById("meta-phase").textContent = meta.phase ?? "—";
       document.getElementById("meta-systems").textContent = systemCount ?? "—";
       phaseDeadline = meta.phase_ends_at || null;
-      const deadlineInput = document.getElementById("phase-ends-at");
-      if (deadlineInput && document.activeElement !== deadlineInput) {
-        deadlineInput.value = localDeadlineInput(phaseDeadline);
+      const deadlineDate = document.getElementById("phase-ends-date");
+      const deadlineTime = document.getElementById("phase-ends-time");
+      const editingDeadline = document.activeElement === deadlineDate || document.activeElement === deadlineTime;
+      if (!editingDeadline) {
+        const fields = deadlineFields(phaseDeadline);
+        if (deadlineDate) deadlineDate.value = fields.date;
+        if (deadlineTime) deadlineTime.value = fields.time || "00:00";
       }
       const toggle = document.getElementById("auto-advance-done");
       if (toggle && document.activeElement !== toggle) {
@@ -1254,6 +1547,7 @@
       } else {
         await refreshActionRoster();
       }
+      await renderPhaseActionLog(meta, { players: players, forces: forces, games: games, systems: systems });
       return meta;
     }
 
@@ -1689,20 +1983,26 @@
       }
     });
 
+    document.getElementById("phase-ends-date").addEventListener("change", () => {
+      const time = document.getElementById("phase-ends-time");
+      if (time && !String(time.value || "").trim()) time.value = "00:00";
+    });
+
     document.getElementById("btn-set-deadline").addEventListener("click", async () => {
       const log = document.getElementById("turn-log");
-      const raw = document.getElementById("phase-ends-at").value;
-      if (!raw) {
-        log.textContent = "Choose a date and time first.";
+      const dateValue = document.getElementById("phase-ends-date").value;
+      const timeValue = document.getElementById("phase-ends-time").value;
+      if (!dateValue) {
+        log.textContent = "Choose a date first.";
         return;
       }
-      const when = new Date(raw);
-      if (Number.isNaN(when.getTime())) {
+      const iso = deadlineInstant(dateValue, timeValue);
+      if (!iso) {
         log.textContent = "Phase deadline must be a date and time.";
         return;
       }
       try {
-        const saved = await SH.setPhaseDeadline(when.toISOString());
+        const saved = await SH.setPhaseDeadline(iso);
         log.textContent = saved && saved.advanced
           ? "That deadline had already passed, so the phase advanced."
           : "Phase deadline set.";
