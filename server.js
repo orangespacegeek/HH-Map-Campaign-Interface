@@ -1233,9 +1233,9 @@ function forceForViewer(force, auth) {
   return copy;
 }
 
-function publicForce(f, playersById) {
+function publicForce(f, playersById, options) {
   const owner = playersById[f.player_id];
-  return {
+  const row = {
     force_id: f.force_id,
     force_name: f.force_name,
     game_system: f.game_system,
@@ -1250,13 +1250,15 @@ function publicForce(f, playersById) {
     points: f.points,
     home_sys_id: f.home_sys_id,
     sys_id: f.sys_id,
-    dest_sys_id: f.dest_sys_id,
     strength: f.strength,
     status: f.status,
     // Owner shown as table name only — never real name / contact
     owner_display: owner ? owner.display_name || "Unknown" : "Unknown",
     player_id: f.player_id
   };
+  // A pending move is dest_sys_id. Signed-out reads omit it entirely.
+  if (options && options.includePendingMoves) row.dest_sys_id = f.dest_sys_id == null ? null : f.dest_sys_id;
+  return row;
 }
 
 function ownSignupInvite(account) {
@@ -3812,6 +3814,7 @@ function spendAction(meta, playerId, note) {
   entry.log.push({
     at: new Date().toISOString(),
     note: note || "action",
+    phase: meta.phase || "Logistics",
     remaining: cap - entry.used
   });
   return { ok: true, entry };
@@ -3827,6 +3830,7 @@ function refundAction(meta, playerId, note) {
   entry.log.push({
     at: new Date().toISOString(),
     note: note || "refund",
+    phase: meta.phase || "Logistics",
     remaining: actionsForTurn(meta, playerId, turn) - entry.used
   });
   return { ok: true, refunded: true, entry };
@@ -6590,7 +6594,9 @@ async function handlePublic(req, res, parts, method) {
   if (collection === "forces") {
     const players = objectRows(readCollection("players"));
     const byId = Object.fromEntries(players.map((p) => [p.player_id, p]));
-    return send(res, 200, objectRows(readCollection("forces")).map((f) => publicForce(f, byId)));
+    const auth = getSession(req);
+    const includePendingMoves = !!(auth && auth.account);
+    return send(res, 200, objectRows(readCollection("forces")).map((f) => publicForce(f, byId, { includePendingMoves })));
   }
   if (collection === "systems") {
     return send(res, 200, readCollection("systems"));

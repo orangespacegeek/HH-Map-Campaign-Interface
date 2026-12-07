@@ -130,6 +130,80 @@
     .toast {           z-index: 80;  }
 
     .empty { text-align: center; padding: 2.5rem; color: var(--muted); }
+
+    .your-battles { margin: 0 0 var(--space-14); }
+    .your-battles[hidden],
+    .your-battles-empty[hidden],
+    .other-battles-title[hidden] { display: none; }
+    .your-battles-title,
+    .other-battles-title {
+      font-family: var(--font-label);
+      font-size: 1rem;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      color: var(--accent);
+      margin: 0 0 var(--space-8);
+    }
+    .other-battles-title { margin-top: var(--space-4); }
+    .your-battle-list { display: flex; flex-direction: column; gap: var(--space-9); }
+    .your-battle-facts {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: var(--space-7);
+      margin: var(--space-6) 0 0;
+    }
+    .your-battle-facts div {
+      display: flex;
+      flex-direction: column;
+      gap: 0.12rem;
+      min-width: 0;
+    }
+    .your-battle-facts dt {
+      font-family: var(--font-label);
+      font-size: 0.68rem;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    .your-battle-facts dd {
+      margin: 0;
+      font-size: 0.95rem;
+      line-height: 1.35;
+      overflow-wrap: anywhere;
+    }
+    .your-battle .your-actions {
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-4);
+      margin-top: var(--space-9);
+    }
+    .your-battle .your-actions button { width: 100%; min-height: var(--tap); }
+    .your-battles-empty {
+      text-align: center;
+      color: var(--muted);
+      padding: var(--space-13) var(--space-12);
+      border: 1px dashed var(--border);
+      border-radius: var(--radius-lg);
+      background: var(--panel);
+    }
+    @media (min-width: 720px) {
+      .your-battle-facts {
+        grid-template-columns: 1fr 1fr;
+        column-gap: var(--space-14);
+      }
+      .your-battle .your-actions { flex-direction: row; flex-wrap: wrap; }
+      .your-battle .your-actions button { width: auto; }
+    }
+    html[data-theme="journal-tactica"] .your-battles-title,
+    html[data-theme="journal-tactica"] .other-battles-title,
+    html[data-theme="journal-tactica"] .your-battle-facts dt {
+      font-style: normal;
+      text-transform: uppercase;
+      letter-spacing: 0.14em;
+    }
+    html[data-theme="journal-tactica"] .your-battles-title,
+    html[data-theme="journal-tactica"] .other-battles-title { font-size: 0.78rem; }
     @media (max-width: 640px) { .form-row { grid-template-columns: 1fr; } }
   
   </style>
@@ -177,6 +251,12 @@
     <div class="toolbar">
       <input type="search" class="search" id="search" placeholder="Search mission, system, notes…" />
     </div>
+    <section id="your-battles" class="your-battles" hidden aria-labelledby="your-battles-title">
+      <h2 id="your-battles-title" class="your-battles-title">Your battles</h2>
+      <div class="your-battle-list" id="your-battle-list"></div>
+      <p class="your-battles-empty" id="your-battles-empty" hidden>You have no battles yet.</p>
+    </section>
+    <h2 id="other-battles-title" class="other-battles-title" hidden>Other battles</h2>
     <div class="cards" id="cards"></div>
     <div class="empty" id="empty" hidden>No battles logged yet.</div>
   </main>
@@ -325,6 +405,7 @@
   <div class="toast" id="toast"></div>
 
   <script src="js/api.js"></script>
+  <script src="js/your-battles.js"></script>
   <script>
     let games = [];
     let players = [];
@@ -473,29 +554,104 @@
       return " · " + n + (n === 1 ? " game round" : " game rounds");
     }
 
-    function filtered() {
-      let list = games.slice();
-      if (searchQ) {
-        const q = searchQ.toLowerCase();
-        list = list.filter(g =>
-          (g.mission || "").toLowerCase().includes(q) ||
-          systemName(g.sys_id).toLowerCase().includes(q) ||
-          (g.notes || "").toLowerCase().includes(q) ||
-          (g.attacker_list || "").toLowerCase().includes(q) ||
-          (g.defender_list || "").toLowerCase().includes(q) ||
-          String(g.game_id) === q ||
-          ("battle #" + g.game_id).includes(q)
-        );
+    function matchesSearch(g) {
+      if (!searchQ) return true;
+      const q = searchQ.toLowerCase();
+      return (g.mission || "").toLowerCase().includes(q) ||
+        systemName(g.sys_id).toLowerCase().includes(q) ||
+        (g.notes || "").toLowerCase().includes(q) ||
+        (g.attacker_list || "").toLowerCase().includes(q) ||
+        (g.defender_list || "").toLowerCase().includes(q) ||
+        String(g.game_id) === q ||
+        ("battle #" + g.game_id).includes(q);
+    }
+
+    function reportButton(g) {
+      if (!canEditGame(g)) return "";
+      const id = esc(g.game_id);
+      const action = YourBattles.rowAction(g);
+      return `<button type="button" data-edit="${id}" aria-label="${action} battle #${id}" title="${action}">${action}</button>`;
+    }
+
+    function statusOf(g) {
+      const state = g.result_state || "";
+      if (state === "pending" && g.result === "no_report") return { label: "No report, pending admin confirmation", cls: "awaiting-admin" };
+      if (state === "pending" && g.result === "no_show") return { label: "Awaiting admin", cls: "awaiting-admin" };
+      if (state === "pending") return { label: "Awaiting confirm", cls: "pending" };
+      if (state === "disputed") return { label: "Disputed", cls: "disputed" };
+      if (state === "applied") return { label: "Applied", cls: "applied" };
+      if (state === "void") return { label: "Void", cls: "void" };
+      if (state === "open" || !g.result || g.result === "in_progress") return { label: "Unreported", cls: "in_progress" };
+      return { label: "Recorded", cls: "in_progress" };
+    }
+
+    function opponentLabel(g, forceIds) {
+      const opp = YourBattles.opponentForce(g, forceIds);
+      if (opp.kind === "both") return "Both of your forces";
+      if (opp.kind !== "force" || opp.forceId == null) return "Unknown force";
+      return forceName(opp.forceId) || "Unknown force";
+    }
+
+    function yourBattleCard(g, forceIds, linkedId, liftOut) {
+      const status = statusOf(g);
+      const actions = reportButton(g) + (canConfirmGame(g) ? `<button type="button" class="primary" data-confirm="${g.game_id}">Confirm result</button>` : "");
+      const domId = liftOut ? ` id="game-${esc(g.game_id)}"` : "";
+      return `<article class="battle-card your-battle${linkedId === Number(g.game_id) ? " linked" : ""}"${domId}>
+        <div class="top">
+          <span class="battle-no">Battle #${esc(g.game_id)}</span>
+          <span class="title">${esc(systemName(g.sys_id))}</span>
+        </div>
+        <dl class="your-battle-facts">
+          <div><dt>System</dt><dd>${esc(systemName(g.sys_id))}</dd></div>
+          <div><dt>Opponent</dt><dd>${esc(opponentLabel(g, forceIds))}</dd></div>
+          <div><dt>Status</dt><dd><span class="badge ${status.cls}">${esc(status.label)}</span></dd></div>
+          <div><dt>Result</dt><dd><span class="badge ${esc(g.result)}">${esc(resultLabel(g.result))}</span></dd></div>
+        </dl>
+        ${liftOut ? disputeBlock(g) : ""}
+        ${actions ? `<div class="your-actions">${actions}</div>` : ""}
+      </article>`;
+    }
+
+    function renderYourBattles(showMine, visible, total, forceIds, liftOut) {
+      const section = document.getElementById("your-battles");
+      const list = document.getElementById("your-battle-list");
+      const note = document.getElementById("your-battles-empty");
+      if (!showMine) {
+        section.hidden = true;
+        list.innerHTML = "";
+        note.hidden = true;
+        return;
       }
-      return list.sort((a, b) => b.game_id - a.game_id);
+      section.hidden = false;
+      const linkedId = linkedGameId();
+      list.innerHTML = visible.map((g) => yourBattleCard(g, forceIds, linkedId, liftOut)).join("");
+      note.hidden = visible.length > 0;
+      if (!visible.length) note.textContent = total === 0 ? "You have no battles yet." : "No battles match this search.";
     }
 
     function render() {
-      const list = filtered();
+      const playerId = myPlayerId();
+      const forceIds = YourBattles.forceIdsForPlayer(forces, playerId);
+      const showMine = YourBattles.showSection(SH.role, playerId, forces);
+      const liftOut = showMine && SH.role === "player";
+      const isMine = (g) => YourBattles.isOwnBattle(g, forceIds);
+      const searched = games.filter(matchesSearch);
+      const mineAll = showMine ? games.filter(isMine) : [];
+      const mine = showMine ? YourBattles.sortYourBattles(searched.filter(isMine), meta && meta.turn) : [];
+      const others = searched.filter((g) => !(liftOut && isMine(g))).sort((a, b) => b.game_id - a.game_id);
+      renderYourBattles(showMine, mine, mineAll.length, forceIds, liftOut);
+      document.getElementById("other-battles-title").hidden = !(liftOut && others.length > 0);
       cards.innerHTML = "";
-      empty.hidden = list.length > 0;
+      const otherAll = liftOut ? games.filter((g) => !isMine(g)) : games;
+      if (showMine && SH.role === "player") {
+        empty.hidden = !(others.length === 0 && otherAll.length > 0 && searchQ);
+        empty.textContent = "No other battles match this search.";
+      } else {
+        empty.hidden = others.length > 0;
+        empty.textContent = "No battles logged yet.";
+      }
       const linkedId = linkedGameId();
-      list.forEach(g => {
+      others.forEach(g => {
         const div = document.createElement("div");
         div.id = "game-" + g.game_id;
         div.className = "battle-card" + (linkedId === Number(g.game_id) ? " linked" : "");
@@ -523,7 +679,7 @@
           ${g.notes ? `<div class="notes">${esc(g.notes)}</div>` : ""}
           ${disputeBlock(g)}
           <div style="margin-top:0.55rem;display:flex;gap:0.4rem;flex-wrap:wrap">
-            ${canEditGame(g) ? `<button type="button" data-edit="${g.game_id}">Edit</button>` : ""}
+            ${reportButton(g)}
             ${canConfirmGame(g) ? `<button type="button" class="primary" data-confirm="${g.game_id}">Confirm result</button>` : ""}
           </div>
         `;
@@ -673,7 +829,7 @@
         panel.innerHTML = "";
       }
       document.getElementById("drawer-title").textContent = g
-        ? (g.result_state === "disputed" ? `Battle #${g.game_id}` : `Edit Battle #${g.game_id}`)
+        ? `${YourBattles.rowAction(g)} Battle #${g.game_id}`
         : "Log Battle";
       document.getElementById("f-id").value = g ? g.game_id : "";
       document.getElementById("f-turn").value = g ? g.turn : (meta.turn || 1);
@@ -870,7 +1026,7 @@
       openDrawer(g);
     }
 
-    cards.addEventListener("click", async (e) => {
+    async function onBattleClick(e) {
       const confirmBtn = e.target.closest("[data-confirm]");
       if (confirmBtn) {
         try {
@@ -892,7 +1048,9 @@
         return;
       }
       openDrawer(g);
-    });
+    }
+    cards.addEventListener("click", onBattleClick);
+    document.getElementById("your-battle-list").addEventListener("click", onBattleClick);
     document.getElementById("search").addEventListener("input", e => { searchQ = e.target.value.trim(); render(); });
     document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(); });
     (async () => {
