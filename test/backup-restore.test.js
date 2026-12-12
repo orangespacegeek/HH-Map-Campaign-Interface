@@ -438,7 +438,9 @@ test("a restored deadline does not auto-advance or post to Discord", async () =>
   const hook = await startWebhook();
   const ctx = startServer({
     DISCORD_CAMPAIGN_WEBHOOK: hook.url,
-    AUTO_ADVANCE_INTERVAL_MS: "250"
+    AUTO_ADVANCE_INTERVAL_MS: "250",
+    DISCORD_DAILY_NUDGE_TIME: "00:00",
+    DISCORD_DAILY_NUDGE_TZ: "UTC"
   });
   try {
     await ctx.ready;
@@ -450,6 +452,8 @@ test("a restored deadline does not auto-advance or post to Discord", async () =>
     backup.meta.phase = "Movement";
     backup.meta.phase_ends_at = "2020-01-01T00:00:00.000Z";
     delete backup.meta.discord_deadline_reminder_key;
+    delete backup.meta.discord_deadline_reminder_48h_key;
+    delete backup.meta.discord_daily_nudge_day;
     const preview = await api(ctx, admin, "POST", "/api/admin/backup/preview", backup);
     assert.equal(preview.status, 200, JSON.stringify(preview.json));
     const restored = await api(ctx, admin, "POST", "/api/admin/backup/restore", {
@@ -469,6 +473,8 @@ test("a restored deadline does not auto-advance or post to Discord", async () =>
     backup.meta.phase = "Logistics";
     backup.meta.phase_ends_at = soon;
     delete backup.meta.discord_deadline_reminder_key;
+    delete backup.meta.discord_deadline_reminder_48h_key;
+    delete backup.meta.discord_daily_nudge_day;
     const again = await api(ctx, admin, "POST", "/api/admin/backup/preview", backup);
     assert.equal(again.status, 200, JSON.stringify(again.json));
     const second = await api(ctx, admin, "POST", "/api/admin/backup/restore", {
@@ -483,6 +489,45 @@ test("a restored deadline does not auto-advance or post to Discord", async () =>
     assert.equal(later.phase_ends_at, soon);
     assert.equal(hook.posts.length, 0, JSON.stringify(hook.posts));
     assert.equal(later.discord_deadline_reminder_key || null, null);
+    assert.equal(later.discord_deadline_reminder_48h_key || null, null);
+    assert.equal(later.discord_daily_nudge_day || null, null);
+
+    const in48 = new Date(Date.now() + 30 * 60 * 60 * 1000).toISOString();
+    backup.meta.turn = 1;
+    backup.meta.phase = "Battles";
+    backup.meta.victor = null;
+    backup.meta.phase_ends_at = in48;
+    delete backup.meta.discord_deadline_reminder_key;
+    delete backup.meta.discord_deadline_reminder_48h_key;
+    delete backup.meta.discord_daily_nudge_day;
+    backup.games = [
+      {
+        game_id: 1,
+        turn: 1,
+        sys_id: 1,
+        attacker_id: 1,
+        defender_id: 2,
+        attacker_force_id: 1,
+        defender_force_id: 2,
+        result: "in_progress",
+        result_state: "open"
+      }
+    ];
+    const battlesPreview = await api(ctx, admin, "POST", "/api/admin/backup/preview", backup);
+    assert.equal(battlesPreview.status, 200, JSON.stringify(battlesPreview.json));
+    const battlesRestore = await api(ctx, admin, "POST", "/api/admin/backup/restore", {
+      confirm: "RESTORE",
+      restore_token: battlesPreview.json.restore_token
+    });
+    assert.equal(battlesRestore.status, 200, JSON.stringify(battlesRestore.json));
+    await sleep(900);
+    const quietBattles = (await api(ctx, admin, "GET", "/api/meta")).json;
+    assert.equal(quietBattles.phase, "Battles");
+    assert.equal(quietBattles.turn, 1);
+    assert.equal(quietBattles.phase_ends_at, in48);
+    assert.equal(hook.posts.length, 0, JSON.stringify(hook.posts));
+    assert.equal(quietBattles.discord_deadline_reminder_48h_key || null, null);
+    assert.equal(quietBattles.discord_daily_nudge_day || null, null);
   } finally {
     await ctx.stop();
     await hook.stop();

@@ -61,7 +61,9 @@ Set these on the service, not in a committed file.
 | `CAMPAIGN_ADMIN_LOGIN` | `admin`, or another username |
 | `CAMPAIGN_ADMIN_PASSWORD` | the password you chose |
 | `DISCORD_FEEDBACK_WEBHOOK` | leave unset unless feedback should also post to Discord |
-| `DISCORD_CAMPAIGN_WEBHOOK` | leave unset unless phase, battle, deadline, and Movement summaries should post to Discord. Separate from the feedback webhook. |
+| `DISCORD_CAMPAIGN_WEBHOOK` | leave unset unless phase, battle, deadline, daily Battles nudge, and Movement summaries should post to Discord. Separate from the feedback webhook. |
+| `DISCORD_DAILY_NUDGE_TIME` | optional `HH:MM` on a 24-hour clock. Default `18:00`. During Battles, one nudge per local day at or after this time. Leave unset to keep 6 PM. |
+| `DISCORD_DAILY_NUDGE_TZ` | optional IANA time zone for that time. Default `America/Los_Angeles` (Pacific daylight saving included). |
 | `PUBLIC_BASE_URL` | leave unset unless the Movement summary should link to the map. Set it to the service's public origin, such as `https://your-service.onrender.com`, with no webhook URL and no trailing path. |
 | `CORS_ORIGINS` | leave unset. The site only needs to call itself. |
 | `TRUST_PROXY` | `1`. Render is one proxy hop and appends the client address. The login limiter uses that address. Leave this unset on a machine that is not behind a proxy, or a client can pick their own limit by sending `X-Forwarded-For`. |
@@ -142,7 +144,7 @@ Create the webhook:
 
 Players who want an @mention add their Discord user ID on **My account**. In Discord, enable Developer Mode, right-click their name, and choose **Copy User ID**. On a phone, turn Developer Mode on, then long-press their name. The ID is visible only to that player and the campaign admin. Posts mention only those saved IDs. They do not ping @everyone or roles.
 
-The channel is notified when a phase starts (including **Begin campaign**), when the admin adds a battle, and once in the 24 hours before a phase deadline. In the Battles phase the phase-start post lists open battles, and the reminder mentions players who still have an unreported battle.
+The channel is notified when a phase starts (including **Begin campaign**) and when the admin adds a battle. A deadline reminder posts once when the deadline is inside 48 hours and still more than 24 hours away, then once more inside the last 24 hours. A deadline that is already inside 24 hours when it is set gets only the 24-hour reminder. In the Battles phase the phase-start post lists open battles, and both reminders list unreported battles. During Battles the channel also gets one nudge per local day, at or after 18:00 America/Los_Angeles unless `DISCORD_DAILY_NUDGE_TIME` and `DISCORD_DAILY_NUDGE_TZ` say otherwise. The nudge says how many battles are still open and names those battles. It is skipped when that turn has no battles. `meta.discord_deadline_reminder_48h_key`, `meta.discord_deadline_reminder_key`, and `meta.discord_daily_nudge_day` keep each of those posts from repeating after a restart. Leave the two nudge variables unset to keep the default; they are not in the blueprint.
 
 When Movement ends, by **Advance phase** or by the deadline, the channel also gets one summary for that turn: forces that changed systems, named with their legion, from system to system. Moves into a contested or enemy-held system are flagged, and any system where opposing forces then meet is listed with a Loyalist and Traitor count. The summary uses force names, legions, and system names only. It does not include player names, account names, contact details, invite codes, or notes. `meta.movement_summary_posted_turn` records the turn so a restart or a second advance of the same turn does not post it again. If `DISCORD_CAMPAIGN_WEBHOOK` is unset, that post is skipped and a line is written to the log. A Discord error does not undo the phase change.
 
