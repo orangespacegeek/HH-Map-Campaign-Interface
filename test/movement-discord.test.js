@@ -77,9 +77,21 @@ function startWebhook() {
   });
 }
 
+function holdDailyNudge() {
+  const now = new Date();
+  const later = now.getUTCHours() * 60 + now.getUTCMinutes() + 90;
+  if (later < 24 * 60) {
+    const h = String(Math.floor(later / 60)).padStart(2, "0");
+    const m = String(later % 60).padStart(2, "0");
+    return { tz: "UTC", time: h + ":" + m };
+  }
+  return { tz: "Pacific/Kiritimati", time: "18:00" };
+}
+
 function startServer(options = {}) {
   const dataDir = options.dataDir || fs.mkdtempSync(path.join(os.tmpdir(), "hh-move-discord-"));
   const port = 34000 + Math.floor(Math.random() * 20000);
+  const held = holdDailyNudge();
   const env = {
     ...process.env,
     HOST: "127.0.0.1",
@@ -91,8 +103,11 @@ function startServer(options = {}) {
     AUTO_ADVANCE_INTERVAL_MS: String(options.intervalMs == null ? 60000 : options.intervalMs),
     DISCORD_CAMPAIGN_WEBHOOK: options.webhook || "",
     DISCORD_WEBHOOK_TIMEOUT_MS: options.timeoutMs == null ? "" : String(options.timeoutMs),
-    PUBLIC_BASE_URL: options.publicBaseUrl == null ? "" : String(options.publicBaseUrl)
+    PUBLIC_BASE_URL: options.publicBaseUrl == null ? "" : String(options.publicBaseUrl),
+    DISCORD_DAILY_NUDGE_TIME: held.time,
+    DISCORD_DAILY_NUDGE_TZ: held.tz
   };
+  delete env.DISCORD_CLOCK_MS;
   const child = spawn(process.execPath, ["server.js"], {
     cwd: ROOT,
     env,

@@ -84,10 +84,18 @@
  *   CORS_ORIGINS (optional comma-separated extra origins; same-origin is always allowed)
  *   DISCORD_FEEDBACK_WEBHOOK (optional; off when unset)
  *   DISCORD_CAMPAIGN_WEBHOOK (optional; off when unset). Phase starts, admin-added
- *     battles, a once-per-phase 24h deadline reminder, one Movement-concluded
- *     summary per turn (meta.movement_summary_posted_turn), and the admin test
- *     and preview buttons. Unset skips quietly. A webhook error never blocks
- *     a phase advance.
+ *     battles, deadline reminders at 48h and again at 24h (each once per phase
+ *     and deadline), a once-a-day Battles nudge, one Movement-concluded summary
+ *     per turn (meta.movement_summary_posted_turn), and the admin test and
+ *     preview buttons. Unset skips quietly. A webhook error never blocks a
+ *     phase advance.
+ *   DISCORD_DAILY_NUDGE_TIME (default 18:00). Local 24-hour HH:MM when the
+ *     Battles daily nudge may post. It posts at most once per calendar day in
+ *     DISCORD_DAILY_NUDGE_TZ, at or after this time. If the process was down
+ *     then, it posts once later that same day. An invalid value uses 18:00.
+ *   DISCORD_DAILY_NUDGE_TZ (default America/Los_Angeles). IANA time zone for
+ *     DISCORD_DAILY_NUDGE_TIME, including daylight saving. An invalid zone uses
+ *     America/Los_Angeles.
  *   PUBLIC_BASE_URL (optional http(s) origin). When set, the Movement summary
  *     links to that site's campaign map. Unset omits the link. Not hardcoded.
  *   MAX_BODY_BYTES (default 1048576)
@@ -4405,10 +4413,16 @@ function maybeAutoAdvance() {
 function runAutoAdvanceSafe() {
   try {
     const result = maybeAutoAdvance();
+    const now = campaignClockMs();
     try {
-      maybeQueueDeadlineReminder(Date.now());
+      maybeQueueDeadlineReminder(now);
     } catch (err) {
       console.error("Discord deadline reminder failed", err);
+    }
+    try {
+      maybeQueueDailyNudge(now);
+    } catch (err) {
+      console.error("Discord daily nudge failed", err);
     }
     return result;
   } catch (err) {
@@ -5056,6 +5070,8 @@ function publicMeta(meta) {
     "admin_pin",
     "next_player_id",
     "discord_deadline_reminder_key",
+    "discord_deadline_reminder_48h_key",
+    "discord_daily_nudge_day",
     "movement_summary_posted_turn"
   ]);
   const safe = {};
@@ -5614,8 +5630,13 @@ const DISCORD_CONTENT_LIMIT = 2000;
 const MOVEMENT_SUMMARY_CAP = 15;
 const MOVEMENT_SUMMARY_LIMIT = 1900;
 const DISCORD_REMINDER_WINDOW_MS = 24 * 60 * 60 * 1000;
+const DISCORD_REMINDER_48H_WINDOW_MS = 48 * 60 * 60 * 1000;
+const DEFAULT_DAILY_NUDGE_TIME = "18:00";
+const DEFAULT_DAILY_NUDGE_TZ = "America/Los_Angeles";
 let discordDelivery = Promise.resolve();
 let campaignWebhookWarned = false;
+let dailyNudgeTimeWarned = false;
+let dailyNudgeZoneWarned = false;
 
 function discordWebhookTimeoutMs() {
   const raw = Number(process.env.DISCORD_WEBHOOK_TIMEOUT_MS);
@@ -5971,11 +5992,12 @@ function buildBattleAddedDiscord(game) {
   };
 }
 
-function buildDeadlineReminderDiscord(meta) {
+function buildDeadlineReminderDiscord(meta, windowHours) {
+  const hours = windowHours === 48 ? 48 : 24;
   const turn = Number(meta.turn) || 1;
   const phase = meta.phase || "Logistics";
   const lines = [
-    "**Turn " + turn + " — " + phase + "** ends in under 24 hours.",
+    "**Turn " + turn + " — " + phase + "** ends in under " + hours + " hours.",
     deadlineSentence(meta.phase_ends_at)
   ];
   const mentions = [];
@@ -6001,6 +6023,8 @@ function reminderKey(meta) {
   return (Number(meta.turn) || 1) + "|" + (meta.phase || "Logistics") + "|" + (meta.phase_ends_at || "");
 }
 
+// 48h and 24h use separate markers so the later window still posts.
+// Inside 24h, the 48h line is not sent, including when that window was missed.
 function maybeQueueDeadlineReminder(now) {
   if (!campaignWebhookUrl()) return false;
   const locked = withAdvanceLock(() => {
@@ -6009,17 +6033,158 @@ function maybeQueueDeadlineReminder(now) {
     if (!meta || meta.victor) return false;
     const deadlineMs = meta.phase_ends_at ? Date.parse(meta.phase_ends_at) : NaN;
     if (!Number.isFinite(deadlineMs) || deadlineMs <= now) return false;
-    if (deadlineMs - now > DISCORD_REMINDER_WINDOW_MS) return false;
+    const remaining = deadlineMs - now;
     const key = reminderKey(meta);
-    if (meta.discord_deadline_reminder_key === key) return false;
+    let hours = 0;
+    if (remaining <= DISCORD_REMINDER_WINDOW_MS) {
+      if (meta.discord_deadline_reminder_key === key) return false;
+      hours = 24;
+    } else if (remaining <= DISCORD_REMINDER_48H_WINDOW_MS) {
+      if (meta.discord_deadline_reminder_48h_key === key) return false;
+      hours = 48;
+    } else {
+      return false;
+    }
     let payload;
     try {
-      payload = buildDeadlineReminderDiscord(meta);
+      payload = buildDeadlineReminderDiscord(meta, hours);
     } catch (err) {
       console.error("Discord deadline reminder failed: " + (err && err.message ? err.message : err));
       return false;
     }
-    meta.discord_deadline_reminder_key = key;
+    if (hours === 24) meta.discord_deadline_reminder_key = key;
+    else meta.discord_deadline_reminder_48h_key = key;
+    writeCollection("meta", meta);
+    queueDiscord(payload);
+    return true;
+  });
+  return locked === true;
+}
+
+// Tests pin DISCORD_CLOCK_MS. Production always uses the real clock.
+function campaignClockMs() {
+  if (!isProductionEnv(process.env)) {
+    const raw = String(process.env.DISCORD_CLOCK_MS == null ? "" : process.env.DISCORD_CLOCK_MS).trim();
+    if (raw) {
+      const n = Number(raw);
+      if (Number.isFinite(n) && n > 0) return n;
+    }
+  }
+  return Date.now();
+}
+
+function dailyNudgeClockTime() {
+  const raw = String(process.env.DISCORD_DAILY_NUDGE_TIME == null ? "" : process.env.DISCORD_DAILY_NUDGE_TIME).trim();
+  const text = raw || DEFAULT_DAILY_NUDGE_TIME;
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(text);
+  if (!match) {
+    if (!dailyNudgeTimeWarned) {
+      dailyNudgeTimeWarned = true;
+      console.warn("DISCORD_DAILY_NUDGE_TIME must be HH:MM (24-hour). The Battles daily nudge uses 18:00.");
+    }
+    return { hour: 18, minute: 0 };
+  }
+  return { hour: Number(match[1]), minute: Number(match[2]) };
+}
+
+function dailyNudgeTimeZone() {
+  const raw = String(process.env.DISCORD_DAILY_NUDGE_TZ == null ? "" : process.env.DISCORD_DAILY_NUDGE_TZ).trim();
+  const zone = raw || DEFAULT_DAILY_NUDGE_TZ;
+  try {
+    Intl.DateTimeFormat("en-US", { timeZone: zone }).format(0);
+    return zone;
+  } catch (err) {
+    if (!dailyNudgeZoneWarned) {
+      dailyNudgeZoneWarned = true;
+      console.warn(
+        "DISCORD_DAILY_NUDGE_TZ is not an IANA time zone (" +
+          zone +
+          "). The Battles daily nudge uses America/Los_Angeles."
+      );
+    }
+    return DEFAULT_DAILY_NUDGE_TZ;
+  }
+}
+
+function zonedClock(now, timeZone) {
+  const fmt = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23"
+  });
+  const parts = {};
+  for (const part of fmt.formatToParts(new Date(now))) {
+    if (part.type !== "literal") parts[part.type] = part.value;
+  }
+  let hour = Number(parts.hour);
+  if (hour === 24) hour = 0;
+  const minute = Number(parts.minute);
+  if (!parts.year || !parts.month || !parts.day || !Number.isFinite(hour) || !Number.isFinite(minute)) return null;
+  return {
+    day: parts.year + "-" + parts.month + "-" + parts.day,
+    hour,
+    minute
+  };
+}
+
+function turnBattles(turn) {
+  return readCollection("games")
+    .filter((game) => Number(game.turn) === Number(turn) && (game.result_state || "open") !== "void")
+    .sort((a, b) => Number(a.game_id) - Number(b.game_id));
+}
+
+function buildDailyNudgeDiscord(meta) {
+  const turn = Number(meta.turn) || 1;
+  const games = turnBattles(turn);
+  const open = games.filter((game) => (game.result_state || "open") === "open");
+  const lines = [
+    "**Turn " + turn + " — Battles**: " + open.length + " of " + games.length + " battles still open.",
+    deadlineSentence(meta.phase_ends_at)
+  ];
+  const mentions = [];
+  if (open.length) {
+    lines.push("");
+    lines.push("Open battles:");
+    open.forEach((game) => {
+      const row = formatBattleMention(game);
+      lines.push(row.text);
+      row.mentions.forEach((id) => mentions.push(id));
+    });
+  }
+  return { content: lines.join("\n"), mentions: uniqueMentions(mentions) };
+}
+
+// One Battles nudge per local calendar day, at or after DISCORD_DAILY_NUDGE_TIME.
+// The day is recorded only when a post is queued, so a morning check, another
+// phase, or an empty turn does not use the day up.
+function maybeQueueDailyNudge(now) {
+  if (!campaignWebhookUrl()) return false;
+  const zone = dailyNudgeTimeZone();
+  const when = dailyNudgeClockTime();
+  const clock = zonedClock(now, zone);
+  if (!clock) return false;
+  const due = clock.hour > when.hour || (clock.hour === when.hour && clock.minute >= when.minute);
+  if (!due) return false;
+  const locked = withAdvanceLock(() => {
+    const meta = readCollection("meta");
+    if (quietRestoreMatches(meta)) return false;
+    if (!meta || meta.victor) return false;
+    if ((meta.phase || "Logistics") !== "Battles") return false;
+    if (meta.discord_daily_nudge_day === clock.day) return false;
+    const turn = Number(meta.turn) || 1;
+    if (!turnBattles(turn).length) return false;
+    let payload;
+    try {
+      payload = buildDailyNudgeDiscord(meta);
+    } catch (err) {
+      console.error("Discord daily nudge failed: " + (err && err.message ? err.message : err));
+      return false;
+    }
+    meta.discord_daily_nudge_day = clock.day;
     writeCollection("meta", meta);
     queueDiscord(payload);
     return true;
@@ -7036,6 +7201,7 @@ const server = http.createServer(async (req, res) => {
 function startServer() {
   bootstrapAdmin();
   // Catch a deadline that passed while this process was down, then keep checking.
+  // The same pass posts a due 48h or 24h reminder and the Battles daily nudge.
   // reset-campaign does not start this timer, so a CLI reset cannot advance first.
   runAutoAdvanceSafe();
   setInterval(runAutoAdvanceSafe, AUTO_ADVANCE_INTERVAL_MS);
@@ -7048,8 +7214,13 @@ function startServer() {
     console.log(`Health: /health`);
     if (feedbackWebhookUrl()) console.log("Discord feedback webhook: enabled");
     else console.log("Discord feedback webhook: off (set DISCORD_FEEDBACK_WEBHOOK to enable)");
-    if (campaignWebhookUrl()) console.log("Discord campaign webhook: enabled");
-    else console.log("Discord campaign webhook: off (set DISCORD_CAMPAIGN_WEBHOOK to enable)");
+    if (campaignWebhookUrl()) {
+      console.log("Discord campaign webhook: enabled");
+      const when = dailyNudgeClockTime();
+      const hh = String(when.hour).padStart(2, "0");
+      const mm = String(when.minute).padStart(2, "0");
+      console.log("Discord Battles daily nudge: " + hh + ":" + mm + " " + dailyNudgeTimeZone());
+    } else console.log("Discord campaign webhook: off (set DISCORD_CAMPAIGN_WEBHOOK to enable)");
   });
 }
 

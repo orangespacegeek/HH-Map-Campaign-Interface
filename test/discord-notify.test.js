@@ -88,6 +88,57 @@ function startWebhook() {
   });
 }
 
+function pad2(n) {
+  return String(n).padStart(2, "0");
+}
+
+// Keep the daily nudge from posting during tests that are not about it.
+// Ninety minutes ahead in UTC stays later today; near UTC midnight, use a zone
+// where this instant is still morning.
+function holdDailyNudge(clockMs) {
+  const now = new Date(clockMs == null ? Date.now() : Number(clockMs));
+  const later = now.getUTCHours() * 60 + now.getUTCMinutes() + 90;
+  if (later < 24 * 60) {
+    return { tz: "UTC", time: pad2(Math.floor(later / 60)) + ":" + pad2(later % 60) };
+  }
+  return { tz: "Pacific/Kiritimati", time: "18:00" };
+}
+
+function nudgePosts(posts) {
+  return posts.filter((post) => /battles still open/.test(post.content || ""));
+}
+
+function zonedDay(ms, timeZone) {
+  const fmt = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hourCycle: "h23"
+  });
+  const parts = {};
+  for (const part of fmt.formatToParts(new Date(ms))) {
+    if (part.type !== "literal") parts[part.type] = part.value;
+  }
+  return parts.year + "-" + parts.month + "-" + parts.day;
+}
+
+async function restartServer(prev, options) {
+  if (prev) await prev.stop();
+  const next = startServer(options);
+  try {
+    await next.ready;
+  } catch (err) {
+    await next.stop();
+    throw err;
+  }
+  return next;
+}
+
+function reminderPosts(posts, hours) {
+  return posts.filter((post) => new RegExp("ends in under " + hours + " hours\\.").test(post.content || ""));
+}
+
 function startServer(options = {}) {
   const dataDir = options.dataDir || fs.mkdtempSync(path.join(os.tmpdir(), "hh-discord-"));
   const port = 33000 + Math.floor(Math.random() * 20000);
@@ -103,6 +154,22 @@ function startServer(options = {}) {
     DISCORD_CAMPAIGN_WEBHOOK: options.webhook || "",
     DISCORD_WEBHOOK_TIMEOUT_MS: options.timeoutMs == null ? "" : String(options.timeoutMs)
   };
+  delete env.DISCORD_CLOCK_MS;
+  delete env.DISCORD_DAILY_NUDGE_TIME;
+  delete env.DISCORD_DAILY_NUDGE_TZ;
+  delete env.NODE_ENV;
+  delete env.RENDER;
+  if (options.clockMs != null) env.DISCORD_CLOCK_MS = String(options.clockMs);
+  if (options.nudge === "default") {
+    // Unset: 18:00 America/Los_Angeles.
+  } else if (options.nudgeTime != null || options.nudgeTz != null) {
+    if (options.nudgeTime != null) env.DISCORD_DAILY_NUDGE_TIME = String(options.nudgeTime);
+    if (options.nudgeTz != null) env.DISCORD_DAILY_NUDGE_TZ = String(options.nudgeTz);
+  } else {
+    const hold = holdDailyNudge(options.clockMs);
+    env.DISCORD_DAILY_NUDGE_TIME = hold.time;
+    env.DISCORD_DAILY_NUDGE_TZ = hold.tz;
+  }
   const child = spawn(process.execPath, ["server.js"], {
     cwd: ROOT,
     env,
@@ -564,7 +631,7 @@ test("the 24h reminder is sent once per deadline and survives a restart", async 
     await sleep(250);
     assert.equal(hook.posts.length, 0);
 
-    const later = new Date(Date.now() + 30 * 60 * 60 * 1000).toISOString();
+    const later = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
     const far = await api(ctx, admin, "POST", "/api/campaign/phase-deadline", { phase_ends_at: later });
     assert.equal(far.status, 200, JSON.stringify(far.json));
     assert.equal(far.json.advanced, false);
@@ -581,6 +648,7 @@ test("the 24h reminder is sent once per deadline and survives a restart", async 
     assert.deepEqual(hook.posts[0].allowed_mentions, { parse: [], users: [] });
     const meta = JSON.parse(fs.readFileSync(path.join(dataDir, "meta.json"), "utf8"));
     assert.equal(meta.discord_deadline_reminder_key, "2|Movement|" + near.json.phase_ends_at);
+    assert.equal(meta.discord_deadline_reminder_48h_key, undefined);
     const pub = await api(ctx, null, "GET", "/api/public/meta");
     assert.equal(Object.prototype.hasOwnProperty.call(pub.json, "discord_deadline_reminder_key"), false);
 
@@ -846,5 +914,425 @@ test("a non-Discord campaign webhook URL is ignored", async () => {
     assert.equal(testPost.status, 400);
   } finally {
     await ctx.stop();
+  }
+});
+
+async function nameForces(ctx, admin, loyal, traitor, done) {
+  const bodies = [
+    [loyal, LOYAL_ID, "canary@example.com"],
+    [traitor, "", ""],
+    [done, THIRD_ID, ""]
+  ];
+  for (const [player, discordId, contact] of bodies) {
+    const saved = await api(ctx, player.token, "PUT", "/api/players/" + player.player_id, {
+      display_name: player.name,
+      discord_user_id: discordId,
+      contact,
+      notes: "CANARY-NOTE"
+    });
+    assert.equal(saved.status, 200, JSON.stringify(saved.json));
+  }
+  const forces = (await api(ctx, admin, "GET", "/api/forces")).json;
+  function forceFor(playerId) {
+    const row = forces.find((force) => force.player_id === playerId && force.status !== "removed");
+    assert.ok(row, "missing force " + playerId);
+    return row;
+  }
+  const loyalForce = forceFor(loyal.player_id);
+  const traitorForce = forceFor(traitor.player_id);
+  const doneForce = forceFor(done.player_id);
+  assert.equal(
+    (await api(ctx, admin, "PUT", "/api/forces/" + loyalForce.force_id, {
+      force_name: "Loyal Spear",
+      notes: "CANARY-FORCE-NOTE"
+    })).status,
+    200
+  );
+  assert.equal(
+    (await api(ctx, admin, "PUT", "/api/forces/" + traitorForce.force_id, { force_name: "Traitor Siege" })).status,
+    200
+  );
+  assert.equal(
+    (await api(ctx, admin, "PUT", "/api/forces/" + doneForce.force_id, { force_name: "Done Garrison" })).status,
+    200
+  );
+  loyalForce.force_name = "Loyal Spear";
+  traitorForce.force_name = "Traitor Siege";
+  doneForce.force_name = "Done Garrison";
+  return { loyalForce, traitorForce, doneForce };
+}
+
+async function postBattle(ctx, admin, attacker, defender, attackerForce, defenderForce, sysId, turn) {
+  const created = await api(ctx, admin, "POST", "/api/games", {
+    attacker_id: attacker.player_id,
+    defender_id: defender.player_id,
+    attacker_force_id: attackerForce.force_id,
+    defender_force_id: defenderForce.force_id,
+    sys_id: sysId,
+    turn: turn == null ? 1 : turn,
+    result: "in_progress"
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.json));
+  return created.json;
+}
+
+test("the 48h reminder is sent once, and the 24h reminder still follows", async () => {
+  const hook = await startWebhook();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "hh-discord-48-"));
+  const started = Date.now();
+  const deadline = new Date(started + 30 * 60 * 60 * 1000).toISOString();
+  let ctx = null;
+  try {
+    ctx = await restartServer(null, { webhook: hook.url, dataDir, intervalMs: 200, clockMs: started });
+    const admin = await adminToken(ctx);
+    assert.equal((await api(ctx, admin, "POST", "/api/campaign/set-phase", { phase: "Movement", turn: 2 })).status, 200);
+    const set = await api(ctx, admin, "POST", "/api/campaign/phase-deadline", { phase_ends_at: deadline });
+    assert.equal(set.status, 200, JSON.stringify(set.json));
+    assert.equal(set.json.advanced, false);
+    await waitForCount(hook, 1);
+    const unix = Math.floor(Date.parse(set.json.phase_ends_at) / 1000);
+    assert.equal(reminderPosts(hook.posts, 48).length, 1);
+    assert.equal(reminderPosts(hook.posts, 24).length, 0);
+    assert.match(hook.posts[0].content, /\*\*Turn 2 — Movement\*\* ends in under 48 hours\./);
+    assert.match(hook.posts[0].content, new RegExp("Deadline: <t:" + unix + ":F> \\(<t:" + unix + ":R>\\)"));
+    assert.equal(/Unreported battles|Open battles|battles still open/.test(hook.posts[0].content), false);
+    assert.deepEqual(hook.posts[0].allowed_mentions, { parse: [], users: [] });
+    const meta = JSON.parse(fs.readFileSync(path.join(dataDir, "meta.json"), "utf8"));
+    assert.equal(meta.discord_deadline_reminder_48h_key, "2|Movement|" + set.json.phase_ends_at);
+    assert.equal(meta.discord_deadline_reminder_key, undefined);
+    const pub = await api(ctx, null, "GET", "/api/public/meta");
+    assert.equal(Object.prototype.hasOwnProperty.call(pub.json, "discord_deadline_reminder_48h_key"), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(pub.json, "discord_deadline_reminder_key"), false);
+    await sleep(400);
+    assert.equal(hook.posts.length, 1);
+
+    ctx = await restartServer(ctx, { webhook: hook.url, dataDir, intervalMs: 200, clockMs: started });
+    await sleep(500);
+    assert.equal(hook.posts.length, 1);
+
+    const laterClock = started + 12 * 60 * 60 * 1000;
+    ctx = await restartServer(ctx, { webhook: hook.url, dataDir, intervalMs: 200, clockMs: laterClock });
+    await waitForCount(hook, 2);
+    assert.equal(reminderPosts(hook.posts, 48).length, 1);
+    assert.equal(reminderPosts(hook.posts, 24).length, 1);
+    assert.match(hook.posts[1].content, /\*\*Turn 2 — Movement\*\* ends in under 24 hours\./);
+    const saved = JSON.parse(fs.readFileSync(path.join(dataDir, "meta.json"), "utf8"));
+    assert.equal(saved.discord_deadline_reminder_48h_key, "2|Movement|" + set.json.phase_ends_at);
+    assert.equal(saved.discord_deadline_reminder_key, "2|Movement|" + set.json.phase_ends_at);
+    await sleep(400);
+    assert.equal(hook.posts.length, 2);
+
+    ctx = await restartServer(ctx, { webhook: hook.url, dataDir, intervalMs: 200, clockMs: laterClock });
+    await sleep(500);
+    assert.equal(hook.posts.length, 2);
+  } finally {
+    if (ctx) await ctx.stop();
+    await hook.stop();
+  }
+});
+
+test("a deadline already inside 24h does not send a stale 48h reminder", async () => {
+  const hook = await startWebhook();
+  const ctx = startServer({ webhook: hook.url, intervalMs: 200 });
+  try {
+    await ctx.ready;
+    const admin = await adminToken(ctx);
+    assert.equal((await api(ctx, admin, "POST", "/api/campaign/set-phase", { phase: "Logistics", turn: 1 })).status, 200);
+    const soon = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+    const near = await api(ctx, admin, "POST", "/api/campaign/phase-deadline", { phase_ends_at: soon });
+    assert.equal(near.status, 200, JSON.stringify(near.json));
+    assert.equal(near.json.advanced, false);
+    await waitForCount(hook, 1);
+    assert.equal(reminderPosts(hook.posts, 24).length, 1);
+    assert.equal(reminderPosts(hook.posts, 48).length, 0);
+    assert.match(hook.posts[0].content, /\*\*Turn 1 — Logistics\*\* ends in under 24 hours\./);
+    const meta = (await api(ctx, admin, "GET", "/api/meta")).json;
+    assert.equal(meta.discord_deadline_reminder_48h_key || null, null);
+    assert.equal(meta.discord_deadline_reminder_key, "1|Logistics|" + near.json.phase_ends_at);
+    await sleep(400);
+    assert.equal(hook.posts.length, 1);
+  } finally {
+    await ctx.stop();
+    await hook.stop();
+  }
+});
+
+test("changing the deadline re-arms the 48h reminder", async () => {
+  const hook = await startWebhook();
+  const ctx = startServer({ webhook: hook.url, intervalMs: 200 });
+  try {
+    await ctx.ready;
+    const admin = await adminToken(ctx);
+    assert.equal((await api(ctx, admin, "POST", "/api/campaign/set-phase", { phase: "Movement", turn: 3 })).status, 200);
+    const firstAt = new Date(Date.now() + 30 * 60 * 60 * 1000).toISOString();
+    const first = await api(ctx, admin, "POST", "/api/campaign/phase-deadline", { phase_ends_at: firstAt });
+    assert.equal(first.status, 200, JSON.stringify(first.json));
+    await waitForCount(hook, 1);
+    assert.match(hook.posts[0].content, /\*\*Turn 3 — Movement\*\* ends in under 48 hours\./);
+    const secondAt = new Date(Date.now() + 36 * 60 * 60 * 1000).toISOString();
+    const second = await api(ctx, admin, "POST", "/api/campaign/phase-deadline", { phase_ends_at: secondAt });
+    assert.equal(second.status, 200, JSON.stringify(second.json));
+    await waitForCount(hook, 2);
+    assert.match(hook.posts[1].content, /\*\*Turn 3 — Movement\*\* ends in under 48 hours\./);
+    assert.equal(reminderPosts(hook.posts, 24).length, 0);
+    const meta = (await api(ctx, admin, "GET", "/api/meta")).json;
+    assert.equal(meta.discord_deadline_reminder_48h_key, "3|Movement|" + second.json.phase_ends_at);
+    assert.notEqual(first.json.phase_ends_at, second.json.phase_ends_at);
+    await sleep(400);
+    assert.equal(hook.posts.length, 2);
+  } finally {
+    await ctx.stop();
+    await hook.stop();
+  }
+});
+
+test("the 48h Battles reminder lists unreported battles once", async () => {
+  const hook = await startWebhook();
+  const ctx = startServer({ webhook: hook.url, intervalMs: 200 });
+  try {
+    await ctx.ready;
+    const admin = await adminToken(ctx);
+    const loyal = await signup(ctx, admin, "r48_loyal", "Loyalist", 2);
+    const traitor = await signup(ctx, admin, "r48_traitor", "Traitor", 4);
+    const done = await signup(ctx, admin, "r48_done", "Loyalist", 5);
+    const named = await nameForces(ctx, admin, loyal, traitor, done);
+    assert.equal((await api(ctx, admin, "POST", "/api/campaign/set-phase", { phase: "Battles", turn: 1 })).status, 200);
+    await postBattle(ctx, admin, loyal, traitor, named.loyalForce, named.traitorForce, 1);
+    const reported = await postBattle(ctx, admin, done, traitor, named.doneForce, named.traitorForce, 6);
+    const applied = await api(ctx, admin, "PUT", "/api/games/" + reported.game_id, { result: "attacker_win" });
+    assert.equal(applied.status, 200, JSON.stringify(applied.json));
+    assert.equal(applied.json.result_state, "applied");
+    await waitForQuiet(hook);
+    const before = hook.posts.length;
+    const soon = new Date(Date.now() + 30 * 60 * 60 * 1000).toISOString();
+    const deadline = await api(ctx, admin, "POST", "/api/campaign/phase-deadline", { phase_ends_at: soon });
+    assert.equal(deadline.status, 200, JSON.stringify(deadline.json));
+    assert.equal(deadline.json.advanced, false);
+    await waitForCount(hook, before + 1);
+    const reminder = hook.posts[hook.posts.length - 1];
+    assert.match(reminder.content, /\*\*Turn 1 — Battles\*\* ends in under 48 hours\./);
+    assert.equal(/under 24 hours/.test(reminder.content), false);
+    assert.match(reminder.content, /Unreported battles:/);
+    assert.ok(reminder.content.includes("<@" + LOYAL_ID + "> (Loyalist, Loyal Spear)"));
+    assert.ok(reminder.content.includes(traitor.name + " (Traitor, Traitor Siege)"));
+    const battleSystem = (await api(ctx, admin, "GET", "/api/systems")).json.find((row) => row.sys_id === 1);
+    assert.ok(battleSystem && battleSystem.sys_name);
+    assert.ok(reminder.content.includes(" at " + battleSystem.sys_name));
+    assert.equal(reminder.content.includes("r48_done"), false);
+    assert.equal(reminder.content.includes("<@" + THIRD_ID + ">"), false);
+    assert.equal(reminder.content.includes("Done Garrison"), false);
+    assert.equal(reminder.content.includes("CANARY-NOTE"), false);
+    assert.equal(reminder.content.includes("CANARY-FORCE-NOTE"), false);
+    assert.equal(reminder.content.includes("canary@example.com"), false);
+    assert.deepEqual(reminder.allowed_mentions.parse, []);
+    assert.deepEqual(reminder.allowed_mentions.users, [LOYAL_ID]);
+    assertMentionsClosed(reminder);
+    await sleep(450);
+    assert.equal(hook.posts.length, before + 1);
+  } finally {
+    await ctx.stop();
+    await hook.stop();
+  }
+});
+
+test("the daily nudge posts once at or after the configured time and counts open battles", async () => {
+  const hook = await startWebhook();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "hh-discord-nudge-"));
+  const before = Date.parse("2026-12-12T09:29:00Z");
+  const at = Date.parse("2026-12-12T09:30:00Z");
+  const later = Date.parse("2026-12-12T15:00:00Z");
+  const next = Date.parse("2026-12-13T09:30:00Z");
+  const blocked = Date.parse("2026-12-14T10:00:00Z");
+  const base = { webhook: hook.url, dataDir, intervalMs: 200, nudgeTime: "09:30", nudgeTz: "UTC" };
+  let ctx = null;
+  try {
+    ctx = await restartServer(null, { ...base, clockMs: before });
+    await waitFor(() => ctx.log().includes("Discord Battles daily nudge: 09:30 UTC"));
+    const admin = await adminToken(ctx);
+    const loyal = await signup(ctx, admin, "cfg_loyal", "Loyalist", 2);
+    const traitor = await signup(ctx, admin, "cfg_traitor", "Traitor", 4);
+    const done = await signup(ctx, admin, "cfg_done", "Loyalist", 5);
+    const named = await nameForces(ctx, admin, loyal, traitor, done);
+    assert.equal((await api(ctx, admin, "POST", "/api/campaign/set-phase", { phase: "Battles", turn: 1 })).status, 200);
+    await postBattle(ctx, admin, loyal, traitor, named.loyalForce, named.traitorForce, 1);
+    const reported = await postBattle(ctx, admin, done, traitor, named.doneForce, named.traitorForce, 6);
+    const applied = await api(ctx, admin, "PUT", "/api/games/" + reported.game_id, { result: "attacker_win" });
+    assert.equal(applied.status, 200, JSON.stringify(applied.json));
+    assert.equal(applied.json.result_state, "applied");
+    const deadlineAt = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
+    const deadline = await api(ctx, admin, "POST", "/api/campaign/phase-deadline", { phase_ends_at: deadlineAt });
+    assert.equal(deadline.status, 200, JSON.stringify(deadline.json));
+    assert.equal(deadline.json.advanced, false);
+    await waitForQuiet(hook);
+    await sleep(400);
+    assert.equal(nudgePosts(hook.posts).length, 0);
+    assert.equal(reminderPosts(hook.posts, 48).length, 0);
+    assert.equal(reminderPosts(hook.posts, 24).length, 0);
+    assert.equal((await api(ctx, admin, "POST", "/api/campaign/set-phase", { phase: "Movement", turn: 1 })).status, 200);
+
+    ctx = await restartServer(ctx, { ...base, clockMs: at });
+    const adminAt = await adminToken(ctx);
+    await sleep(500);
+    assert.equal(nudgePosts(hook.posts).length, 0);
+    assert.equal((await api(ctx, adminAt, "GET", "/api/campaign/status")).json.phase, "Movement");
+    assert.equal((await api(ctx, adminAt, "POST", "/api/campaign/set-phase", { phase: "Battles", turn: 1 })).status, 200);
+    await waitFor(() => nudgePosts(hook.posts).length >= 1);
+    assert.equal(nudgePosts(hook.posts).length, 1);
+    const nudge = nudgePosts(hook.posts)[0];
+    const unix = Math.floor(Date.parse(deadline.json.phase_ends_at) / 1000);
+    assert.match(nudge.content, /\*\*Turn 1 — Battles\*\*: 1 of 2 battles still open\./);
+    assert.match(nudge.content, new RegExp("Deadline: <t:" + unix + ":F> \\(<t:" + unix + ":R>\\)"));
+    assert.match(nudge.content, /Open battles:/);
+    assert.ok(nudge.content.includes("<@" + LOYAL_ID + "> (Loyalist, Loyal Spear)"));
+    assert.ok(nudge.content.includes("cfg_traitor (Traitor, Traitor Siege)"));
+    const systems = (await api(ctx, adminAt, "GET", "/api/systems")).json;
+    const openSystem = systems.find((row) => row.sys_id === 1);
+    const appliedSystem = systems.find((row) => row.sys_id === 6);
+    assert.ok(openSystem && appliedSystem && openSystem.sys_name !== appliedSystem.sys_name);
+    assert.ok(nudge.content.includes(" at " + openSystem.sys_name));
+    assert.equal(nudge.content.includes(appliedSystem.sys_name), false);
+    assert.equal(nudge.content.includes("cfg_done"), false);
+    assert.equal(nudge.content.includes("<@" + THIRD_ID + ">"), false);
+    assert.equal(nudge.content.includes("Done Garrison"), false);
+    assert.equal(nudge.content.includes("CANARY-NOTE"), false);
+    assert.equal(nudge.content.includes("CANARY-FORCE-NOTE"), false);
+    assert.equal(nudge.content.includes("canary@example.com"), false);
+    assert.deepEqual(nudge.allowed_mentions.users, [LOYAL_ID]);
+    assertMentionsClosed(nudge);
+    const day = zonedDay(at, "UTC");
+    const meta = (await api(ctx, adminAt, "GET", "/api/meta")).json;
+    assert.equal(meta.discord_daily_nudge_day, day);
+    const pub = await api(ctx, null, "GET", "/api/public/meta");
+    assert.equal(Object.prototype.hasOwnProperty.call(pub.json, "discord_daily_nudge_day"), false);
+    await sleep(450);
+    assert.equal(nudgePosts(hook.posts).length, 1);
+
+    ctx = await restartServer(ctx, { ...base, clockMs: later });
+    await sleep(500);
+    assert.equal(nudgePosts(hook.posts).length, 1);
+    assert.equal((await api(ctx, await adminToken(ctx), "GET", "/api/meta")).json.discord_daily_nudge_day, day);
+
+    ctx = await restartServer(ctx, { ...base, clockMs: next });
+    await waitFor(() => nudgePosts(hook.posts).length >= 2);
+    assert.equal(nudgePosts(hook.posts).length, 2);
+    assert.match(nudgePosts(hook.posts)[1].content, /\*\*Turn 1 — Battles\*\*: 1 of 2 battles still open\./);
+    const nextDay = zonedDay(next, "UTC");
+    const adminNext = await adminToken(ctx);
+    const marked = (await api(ctx, adminNext, "GET", "/api/meta")).json;
+    assert.equal(marked.discord_daily_nudge_day, nextDay);
+    marked.victor = "Loyalist";
+    marked.victory_reason = "test";
+    const put = await api(ctx, adminNext, "PUT", "/api/meta", marked);
+    assert.equal(put.status, 200, JSON.stringify(put.json));
+
+    ctx = await restartServer(ctx, { ...base, clockMs: blocked });
+    await sleep(500);
+    assert.equal(nudgePosts(hook.posts).length, 2);
+    const stayed = (await api(ctx, await adminToken(ctx), "GET", "/api/meta")).json;
+    assert.equal(stayed.discord_daily_nudge_day, nextDay);
+    assert.equal(stayed.victor, "Loyalist");
+  } finally {
+    if (ctx) await ctx.stop();
+    await hook.stop();
+  }
+});
+
+test("the daily nudge uses 18:00 America/Los_Angeles, including daylight saving", async () => {
+  const hook = await startWebhook();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "hh-discord-dst-"));
+  const pdtBefore = Date.parse("2026-07-15T17:00:00-07:00");
+  const pdtAt = Date.parse("2026-07-15T18:00:00-07:00");
+  const pdtLater = Date.parse("2026-07-15T20:30:00-07:00");
+  const pstBefore = Date.parse("2026-01-15T17:30:00-08:00");
+  const pstAt = Date.parse("2026-01-15T18:00:00-08:00");
+  const base = { webhook: hook.url, dataDir, intervalMs: 200, nudge: "default" };
+  let ctx = null;
+  try {
+    ctx = await restartServer(null, { ...base, clockMs: pdtBefore });
+    await waitFor(() => ctx.log().includes("Discord Battles daily nudge: 18:00 America/Los_Angeles"));
+    const admin = await adminToken(ctx);
+    const loyal = await signup(ctx, admin, "dst_loyal", "Loyalist", 2);
+    const traitor = await signup(ctx, admin, "dst_traitor", "Traitor", 4);
+    assert.equal(
+      (await api(ctx, loyal.token, "PUT", "/api/players/" + loyal.player_id, {
+        display_name: "dst_loyal",
+        discord_user_id: LOYAL_ID
+      })).status,
+      200
+    );
+    const forces = (await api(ctx, admin, "GET", "/api/forces")).json;
+    const loyalForce = forces.find((force) => force.player_id === loyal.player_id && force.status !== "removed");
+    const traitorForce = forces.find((force) => force.player_id === traitor.player_id && force.status !== "removed");
+    assert.ok(loyalForce && traitorForce);
+    assert.equal((await api(ctx, admin, "POST", "/api/campaign/set-phase", { phase: "Battles", turn: 4 })).status, 200);
+    await postBattle(ctx, admin, loyal, traitor, loyalForce, traitorForce, 1, 4);
+    await waitForQuiet(hook);
+    await sleep(400);
+    assert.equal(nudgePosts(hook.posts).length, 0);
+
+    ctx = await restartServer(ctx, { ...base, clockMs: pstBefore });
+    await sleep(500);
+    assert.equal(nudgePosts(hook.posts).length, 0);
+    assert.equal(
+      ((await api(ctx, await adminToken(ctx), "GET", "/api/meta")).json.discord_daily_nudge_day) || null,
+      null
+    );
+
+    const adminMove = await adminToken(ctx);
+    assert.equal((await api(ctx, adminMove, "POST", "/api/campaign/set-phase", { phase: "Movement", turn: 4 })).status, 200);
+    ctx = await restartServer(ctx, { ...base, clockMs: pdtAt });
+    const adminSummer = await adminToken(ctx);
+    await sleep(500);
+    assert.equal(nudgePosts(hook.posts).length, 0);
+    assert.equal((await api(ctx, adminSummer, "GET", "/api/campaign/status")).json.phase, "Movement");
+    assert.equal((await api(ctx, adminSummer, "POST", "/api/campaign/set-phase", { phase: "Battles", turn: 4 })).status, 200);
+    await waitFor(() => nudgePosts(hook.posts).length >= 1);
+    assert.equal(nudgePosts(hook.posts).length, 1);
+    assert.match(nudgePosts(hook.posts)[0].content, /\*\*Turn 4 — Battles\*\*: 1 of 1 battles still open\./);
+    assert.match(nudgePosts(hook.posts)[0].content, /No deadline is set\./);
+    assert.ok(nudgePosts(hook.posts)[0].content.includes("<@" + LOYAL_ID + ">"));
+    assert.equal((await api(ctx, adminSummer, "GET", "/api/meta")).json.discord_daily_nudge_day, zonedDay(pdtAt, "America/Los_Angeles"));
+    await sleep(400);
+    assert.equal(nudgePosts(hook.posts).length, 1);
+
+    ctx = await restartServer(ctx, { ...base, clockMs: pdtLater });
+    await sleep(500);
+    assert.equal(nudgePosts(hook.posts).length, 1);
+
+    ctx = await restartServer(ctx, { ...base, clockMs: pstAt });
+    await waitFor(() => nudgePosts(hook.posts).length >= 2);
+    assert.equal(nudgePosts(hook.posts).length, 2);
+    assert.match(nudgePosts(hook.posts)[1].content, /\*\*Turn 4 — Battles\*\*: 1 of 1 battles still open\./);
+    assert.equal(
+      (await api(ctx, await adminToken(ctx), "GET", "/api/meta")).json.discord_daily_nudge_day,
+      zonedDay(pstAt, "America/Los_Angeles")
+    );
+    assert.equal(zonedDay(pstAt, "America/Los_Angeles"), "2026-01-15");
+    assert.equal(zonedDay(pdtAt, "America/Los_Angeles"), "2026-07-15");
+  } finally {
+    if (ctx) await ctx.stop();
+    await hook.stop();
+  }
+});
+
+test("the daily nudge does not post when the turn has no battles", async () => {
+  const hook = await startWebhook();
+  const at = Date.parse("2026-07-15T18:00:00-07:00");
+  const ctx = startServer({ webhook: hook.url, intervalMs: 200, clockMs: at, nudge: "default" });
+  try {
+    await ctx.ready;
+    await waitFor(() => ctx.log().includes("Discord Battles daily nudge: 18:00 America/Los_Angeles"));
+    const admin = await adminToken(ctx);
+    assert.equal((await api(ctx, admin, "POST", "/api/campaign/set-phase", { phase: "Battles", turn: 1 })).status, 200);
+    await sleep(500);
+    assert.equal(hook.posts.length, 0);
+    const meta = (await api(ctx, admin, "GET", "/api/meta")).json;
+    assert.equal(meta.phase, "Battles");
+    assert.equal(meta.discord_daily_nudge_day || null, null);
+    const pub = await api(ctx, null, "GET", "/api/public/meta");
+    assert.equal(Object.prototype.hasOwnProperty.call(pub.json, "discord_daily_nudge_day"), false);
+  } finally {
+    await ctx.stop();
+    await hook.stop();
   }
 });
