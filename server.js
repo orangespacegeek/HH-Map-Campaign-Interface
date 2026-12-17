@@ -2379,6 +2379,51 @@ function parsePositiveInteger(value) {
   return null;
 }
 
+// Fortify sys_id must be a JSON number. Number("2"), Number([2]), and Number(2.5)
+// would otherwise select a real system.
+function fortifySysId(value) {
+  if (typeof value !== "number") return null;
+  if (!Number.isInteger(value) || value < 1 || !Number.isSafeInteger(value)) return null;
+  return value;
+}
+
+function fortifyActorId(value) {
+  if (value == null || value === "") return { present: false, id: null };
+  if (Array.isArray(value)) {
+    if (value.length !== 1) return { present: true, id: null };
+    return fortifyActorId(value[0]);
+  }
+  if (typeof value === "object") {
+    if (!Object.prototype.hasOwnProperty.call(value, "player_id")) return { present: true, id: null };
+    return fortifyActorId(value.player_id);
+  }
+  return { present: true, id: parsePositiveInteger(value) };
+}
+
+const FORTIFY_ACTOR_KEYS = [
+  "player_id",
+  "actor",
+  "actor_id",
+  "as_player",
+  "as_player_id",
+  "acting_player",
+  "acting_as"
+];
+
+// A non-admin body may repeat their own id. Any other player_id or actor field is a spoof.
+function fortifyActorSpoof(body, selfId) {
+  if (!body || typeof body !== "object") return false;
+  const self = parsePositiveInteger(selfId);
+  for (let i = 0; i < FORTIFY_ACTOR_KEYS.length; i++) {
+    const key = FORTIFY_ACTOR_KEYS[i];
+    if (!Object.prototype.hasOwnProperty.call(body, key)) continue;
+    const parsed = fortifyActorId(body[key]);
+    if (!parsed.present) continue;
+    if (parsed.id == null || parsed.id !== self) return true;
+  }
+  return false;
+}
+
 function parseVictoryPoints(value) {
   if (value == null || value === "") return { ok: true, value: null };
   if (typeof value === "boolean") return { ok: false };
@@ -4809,7 +4854,16 @@ async function handleActions(req, res, parts, method) {
     return send(res, 409, { error: "Campaign actions are not available during Muster" });
   }
 
-  // Resolve acting player_id (admin may act for a player via body.player_id)
+  if (action === "fortify" && auth.account.role === "campaign_admin") {
+    if (body.player_id != null && body.player_id !== "" && parsePositiveInteger(body.player_id) == null) {
+      return send(res, 400, { error: "player_id must be a positive whole number" });
+    }
+  } else if (action === "fortify" && fortifyActorSpoof(body, auth.account.player_id)) {
+    return send(res, 403, { error: "You can only Fortify as yourself" });
+  }
+
+  // Resolve acting player_id. A campaign_admin may act for a player via body.player_id.
+  // Any other account keeps auth.account.player_id; a mismatched Fortify actor was rejected above.
   let playerId = auth.account.player_id;
   if (auth.account.role === "campaign_admin") {
     if (body.player_id != null) playerId = Number(body.player_id);
@@ -4980,8 +5034,8 @@ async function handleActions(req, res, parts, method) {
     if (phase !== "Logistics") {
       return send(res, 409, { error: "Fortify is only allowed during the Logistics phase" });
     }
-    const sysId = Number(body.sys_id);
-    if (!sysId) return send(res, 400, { error: "sys_id required" });
+    const sysId = fortifySysId(body.sys_id);
+    if (sysId == null) return send(res, 400, { error: "sys_id must be a positive whole number" });
 
     let systems = recomputeControllers(readCollection("systems"));
     const idx = systems.findIndex((s) => Number(s.sys_id) === sysId);
@@ -4998,18 +5052,23 @@ async function handleActions(req, res, parts, method) {
     // campaign_rules.md (Logistics): Fortify requires one of the acting player's own
     // active forces in the system (added as part of web app build). Campaign admin may
     // still fortify without that force.
+    // actingId is the player this request resolved to. A campaign_admin may pass
+    // body.player_id; every other account is auth.account.player_id only.
+    const actingId = auth.account.role === "campaign_admin" ? Number(playerId) : Number(auth.account.player_id);
     const forces = readCollection("forces");
     const present = forces.some(
       (f) =>
         f.status === "active" &&
         Number(f.sys_id) === sysId &&
-        Number(f.player_id) === Number(playerId)
+        Number(f.player_id) === actingId
     );
     if (!present && auth.account.role !== "campaign_admin") {
       return send(res, 400, { error: "You need an active force in the system to Fortify it" });
     }
 
-    const spent = trySpend(`Fortify ${sys.sys_name}`);
+    const spent = spendForPlayer
+      ? spendAction(meta, actingId, `Fortify ${sys.sys_name}`)
+      : { ok: true, entry: ensurePlayerActions(meta, actingId, turn) };
     if (!spent.ok) return send(res, 409, { error: spent.error });
 
     systems[idx] = { ...sys, sys_durability: dur + 1 };
@@ -5020,7 +5079,7 @@ async function handleActions(req, res, parts, method) {
       ok: true,
       action: "fortify",
       system: systems[idx],
-      actions_remaining: actionsRemaining(meta, playerId),
+      actions_remaining: actionsRemaining(meta, actingId),
       message: `${sys.sys_name} fortified to durability ${dur + 1}`
     });
   }
