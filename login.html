@@ -303,9 +303,9 @@ main {
     </form>
 
     <form class="card" id="panel-set-password" hidden autocomplete="off">
-      <p class="hint" style="margin-top:0">Enter the one-time code from your campaign admin, then choose a password. Your forces and Discord ID stay as they are.</p>
+      <p class="hint" style="margin-top:0">Enter the one-time code from your campaign admin, then choose a password. This is the same step for a first password and for a reset. A reset signs you out everywhere else. Your forces and Discord ID stay as they are.</p>
       <div class="form-group">
-        <label for="sp-code">Set-password code</label>
+        <label for="sp-code">One-time code</label>
         <input id="sp-code" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="ABCD-EFGH-IJKL-MNOP" />
       </div>
       <div class="form-group">
@@ -488,7 +488,7 @@ main {
           code: document.getElementById("sp-code").value.trim(),
           password
         });
-        showMsg("Password saved. Signed in as " + (me.label || me.login || "player") + ".", true);
+        showMsg("Password saved. Signed in as " + (me.label || me.login || "player") + ". Any other session for this account is signed out.", true);
         setTimeout(() => { location.href = "index.html"; }, 600);
       } catch (err) {
         showMsg(err.message || "Could not set that password", false);
@@ -519,6 +519,11 @@ main {
       const params = new URLSearchParams(location.search);
       const requested = params.get("tab");
       const resetCode = params.get("reset");
+      if (params.has("reset")) {
+        params.delete("reset");
+        const query = params.toString();
+        history.replaceState(null, "", location.pathname + (query ? "?" + query : "") + location.hash);
+      }
       if (resetCode) {
         document.getElementById("sp-code").value = resetCode;
         showTab("set-password");
