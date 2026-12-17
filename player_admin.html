@@ -132,8 +132,7 @@ html, body {
       gap: var(--space-7);
       flex-wrap: wrap;
     }
-    .needs-password-banner li button,
-    #reset-fresh-copy {
+    .needs-password-banner li button {
       min-height: var(--tap);
       width: 100%;
     }
@@ -143,6 +142,41 @@ html, body {
       color: var(--traitor);
       font-size: 0.75rem;
       font-weight: 700;
+    }
+    .last-reset {
+      margin-top: 0.2rem;
+      color: var(--muted);
+      font-size: 0.72rem;
+      line-height: 1.35;
+    }
+    .reset-panel {
+      margin: 0 0 var(--space-12);
+      padding: var(--space-11) 0.95rem;
+      border-radius: var(--radius-lg);
+      background: var(--panel);
+      border: 1px solid var(--border);
+    }
+    .reset-panel h2 {
+      font-size: 1.05rem;
+      margin-bottom: var(--space-2);
+    }
+    .reset-panel p,
+    #reset-fresh .reset-note {
+      color: var(--text);
+      font-size: 0.92rem;
+      line-height: 1.45;
+      margin: 0;
+    }
+    .reset-panel-actions {
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-6);
+      margin-top: var(--space-8);
+    }
+    .reset-panel-actions button,
+    #reset-fresh-copy {
+      min-height: var(--tap);
+      width: 100%;
     }
     #reset-fresh {
       margin-top: 0.8rem;
@@ -531,6 +565,21 @@ html, body {
   
   </style>
   <link rel="stylesheet" href="css/site-nav.css" />
+  <style>
+    @media (max-width: 719px) {
+      #tbody td.player-actions {
+        flex-direction: column;
+        align-items: stretch;
+      }
+      #tbody td.player-actions .row-actions {
+        flex-direction: column;
+        width: 100%;
+      }
+      #tbody td.player-actions .row-actions button {
+        width: 100%;
+      }
+    }
+  </style>
 </head>
 <body>
   <header class="site-header">
@@ -658,13 +707,21 @@ html, body {
       <h2>Players who need a password</h2>
       <p>These accounts were restored without a password. They cannot sign in until you send a one-time code. It works once and expires in 72 hours. Their forces and Discord ID stay as they are.</p>
       <ul id="needs-password-list"></ul>
-      <div id="reset-fresh" hidden>
-        <div class="label">Set-password code</div>
-        <div id="reset-fresh-code"></div>
-        <div id="reset-fresh-link"></div>
-        <p class="reset-note" id="reset-fresh-expires"></p>
-        <button type="button" class="primary" id="reset-fresh-copy">Copy for Discord</button>
+    </div>
+    <div id="reset-confirm" class="reset-panel" hidden role="dialog" aria-labelledby="reset-confirm-title">
+      <h2 id="reset-confirm-title">Reset password</h2>
+      <p id="reset-confirm-text"></p>
+      <div class="reset-panel-actions">
+        <button type="button" class="primary" id="reset-confirm-yes">Send reset code</button>
+        <button type="button" id="reset-confirm-no">Cancel</button>
       </div>
+    </div>
+    <div id="reset-fresh" hidden>
+      <div class="label" id="reset-fresh-label">Set-password code</div>
+      <div id="reset-fresh-code"></div>
+      <div id="reset-fresh-link"></div>
+      <p class="reset-note" id="reset-fresh-expires"></p>
+      <button type="button" class="primary" id="reset-fresh-copy">Copy for Discord</button>
     </div>
     <div class="table-wrap">
       <table>
@@ -788,7 +845,9 @@ html, body {
     let forces = [];
     let invites = [];
     let passwordAccounts = [];
+    let passwordResets = [];
     let resetShareText = "";
+    let pendingResetPlayerId = null;
     let filter = "all";
     let searchQ = "";
     let editingId = null;
@@ -847,8 +906,10 @@ html, body {
       try {
         const status = await SH.passwordStatus();
         passwordAccounts = status.accounts || [];
+        passwordResets = status.resets || [];
       } catch (err) {
         passwordAccounts = [];
+        passwordResets = [];
         showToast(err.message || "Could not load password status");
       }
       renderInvites();
@@ -1050,6 +1111,23 @@ html, body {
       return passwordAccounts.some((account) => Number(account.player_id) === Number(playerId) && account.needs_password);
     }
 
+    function lastResetHtml(playerId) {
+      const rows = passwordResets.filter((row) => Number(row.player_id) === Number(playerId) && row.kind === "reset");
+      if (!rows.length) return "";
+      rows.sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+      const row = rows[0];
+      const when = formatStamp(row.used_at || row.created_at);
+      let state = "Last reset";
+      if (!row.used_at && row.status === "active") state = "Reset code active";
+      else if (row.used_at) state = "Last reset";
+      return `<div class="last-reset">${escapeHtml(state)} · ${escapeHtml(when)}</div>`;
+    }
+
+    function playerResetLabel(player) {
+      if (!player) return "this player";
+      return player.display_name || player.player_name || ("player #" + player.player_id);
+    }
+
     function renderPasswordBanner() {
       const banner = document.getElementById("needs-password-banner");
       const list = document.getElementById("needs-password-list");
@@ -1118,6 +1196,7 @@ html, body {
               <strong>${escapeHtml(p.player_name)}</strong>
               ${p.contact ? `<div class="player-contact">${escapeHtml(p.contact)}</div>` : ""}
               ${needsPassword(p.player_id) ? `<div class="needs-password-flag">Needs a password</div>` : ""}
+              ${lastResetHtml(p.player_id)}
             </div>
           </td>
           <td class="invite-cell">${inviteDetailsHtml(p.player_id)}</td>
@@ -1126,8 +1205,9 @@ html, body {
           <td><span class="badge ${p.status}">${p.status}</span></td>
           <td class="hide-sm"><span class="badge ${p.role}">${p.role}</span></td>
           <td class="hide-sm">${forceCount(p.player_id)}</td>
-          <td>
+          <td class="player-actions" data-label="">
             <div class="row-actions">
+              <button type="button" data-reset-row="${p.player_id}">Reset password</button>
               <button type="button" data-edit="${p.player_id}">Edit</button>
             </div>
           </td>
@@ -1327,33 +1407,86 @@ html, body {
       if (code) copyInvite(code);
     });
 
-    document.getElementById("needs-password-list").addEventListener("click", async (event) => {
-      const btn = event.target.closest("[data-reset-player]");
-      if (!btn) return;
-      btn.disabled = true;
+    function showIssuedReset(result) {
+      const when = result.expires_at ? new Date(result.expires_at) : null;
+      const whenText = when && !Number.isNaN(when.getTime()) ? when.toLocaleString() : "";
+      const link = location.origin + (result.path || "");
+      const isReset = result.kind === "reset";
+      const box = document.getElementById("reset-fresh");
+      pendingResetPlayerId = null;
+      document.getElementById("reset-confirm").hidden = true;
+      box.hidden = false;
+      document.getElementById("reset-fresh-label").textContent = isReset ? "Password reset code" : "Set-password code";
+      document.getElementById("reset-fresh-code").textContent = result.code || "";
+      document.getElementById("reset-fresh-link").textContent = link;
+      const once = isReset
+        ? "Works once. Using it signs them out everywhere and replaces the old password."
+        : "Works once.";
+      document.getElementById("reset-fresh-expires").textContent = whenText
+        ? "Expires " + whenText + ". " + once
+        : once;
+      const who = result.login ? "Username: " + result.login + "\n" : "";
+      const title = isReset ? "Sunset Heresy password reset" : "Sunset Heresy set-password code";
+      const tail = isReset ? " Using this link signs you out everywhere and replaces your old password." : "";
+      resetShareText = title + "\n" + who +
+        "Code: " + (result.code || "") + "\n" + link + "\nWorks once." +
+        (whenText ? " Expires " + whenText + "." : "") + tail;
+      showToast(isReset ? "Password reset code created" : "Set-password code created");
+      box.scrollIntoView({ block: "nearest" });
+    }
+
+    async function refreshResetAudit() {
       try {
-        const result = await SH.createPasswordReset(Number(btn.dataset.resetPlayer));
-        const when = result.expires_at ? new Date(result.expires_at) : null;
-        const whenText = when && !Number.isNaN(when.getTime()) ? when.toLocaleString() : "";
-        const link = location.origin + (result.path || "");
-        const box = document.getElementById("reset-fresh");
-        box.hidden = false;
-        document.getElementById("reset-fresh-code").textContent = result.code || "";
-        document.getElementById("reset-fresh-link").textContent = link;
-        document.getElementById("reset-fresh-expires").textContent = whenText
-          ? "Expires " + whenText + ". Works once."
-          : "Works once.";
-        const who = result.login ? "Username: " + result.login + "\n" : "";
-        resetShareText = "Sunset Heresy set-password code\n" + who +
-          "Code: " + (result.code || "") + "\n" + link + "\nWorks once." +
-          (whenText ? " Expires " + whenText + "." : "");
-        showToast("Set-password code created");
-        box.scrollIntoView({ block: "nearest" });
+        const status = await SH.passwordStatus();
+        passwordAccounts = status.accounts || [];
+        passwordResets = status.resets || [];
+        renderPasswordBanner();
+        renderTable();
+      } catch (_) {}
+    }
+
+    async function issuePasswordCode(playerId, button) {
+      if (button) button.disabled = true;
+      try {
+        const result = await SH.createPasswordReset(Number(playerId));
+        showIssuedReset(result);
+        await refreshResetAudit();
+        document.getElementById("reset-fresh").scrollIntoView({ block: "nearest" });
       } catch (err) {
         showToast(err.message || "Could not create a set-password code");
       } finally {
-        btn.disabled = false;
+        if (button) button.disabled = false;
       }
+    }
+
+    function openResetConfirm(playerId) {
+      const player = players.find((row) => Number(row.player_id) === Number(playerId));
+      const label = playerResetLabel(player);
+      pendingResetPlayerId = Number(playerId);
+      const text = needsPassword(playerId)
+        ? "This sends a one-time code so " + label + " can set a password. It works once. When they use the link, any session for that account is signed out."
+        : "This will sign " + label + " out everywhere once they use the link. Their old password stops working.";
+      document.getElementById("reset-confirm-text").textContent = text;
+      document.getElementById("reset-fresh").hidden = true;
+      const panel = document.getElementById("reset-confirm");
+      panel.hidden = false;
+      panel.scrollIntoView({ block: "nearest" });
+    }
+
+    document.getElementById("needs-password-list").addEventListener("click", (event) => {
+      const btn = event.target.closest("[data-reset-player]");
+      if (!btn) return;
+      issuePasswordCode(btn.dataset.resetPlayer, btn);
+    });
+
+    document.getElementById("reset-confirm-no").addEventListener("click", () => {
+      pendingResetPlayerId = null;
+      document.getElementById("reset-confirm").hidden = true;
+    });
+
+    document.getElementById("reset-confirm-yes").addEventListener("click", () => {
+      if (!pendingResetPlayerId) return;
+      issuePasswordCode(pendingResetPlayerId, document.getElementById("reset-confirm-yes"));
     });
 
     document.getElementById("reset-fresh-copy").addEventListener("click", async () => {
@@ -1395,7 +1528,14 @@ html, body {
       if (p) openDrawer(p);
     }
 
-    tbody.addEventListener("click", openPlayerFromButton);
+    tbody.addEventListener("click", (event) => {
+      const resetBtn = event.target.closest("[data-reset-row]");
+      if (resetBtn) {
+        openResetConfirm(resetBtn.dataset.resetRow);
+        return;
+      }
+      openPlayerFromButton(event);
+    });
     document.getElementById("needs-side-list").addEventListener("click", openPlayerFromButton);
 
     document.getElementById("search").addEventListener("input", (e) => {

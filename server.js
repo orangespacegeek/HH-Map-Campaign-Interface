@@ -17,9 +17,13 @@
  *   GET  /api/auth/invites        (campaign_admin) list player invite codes
  *   POST /api/auth/invites        (campaign_admin) { note?, expires_in_days?, max_uses? }
  *   POST /api/auth/invites/revoke (campaign_admin) { invite_id }
- *   GET  /api/auth/password-resets (campaign_admin) accounts restored without a password
- *   POST /api/auth/password-resets (campaign_admin) { player_id } one-time set-password code
- *   POST /api/auth/password-resets/redeem { code, password } set that password and sign in
+ *   GET  /api/auth/password-resets (campaign_admin) accounts restored without a password,
+ *                                 plus reset audit rows (no code, hash, or password)
+ *   POST /api/auth/password-resets (campaign_admin) { player_id } one-time code.
+ *                                 Any player account, including one that already has a password.
+ *                                 Refused for a campaign_admin account. A newer code cancels the older one.
+ *   POST /api/auth/password-resets/redeem { code, password } set that password,
+ *                                 delete every existing session for the account, then sign in
  *   POST /api/auth/signup         { invite_code, login, password, player_name, display_name, ... }
  *   Login and signup are rate-limited per IP (see AUTH_MAX_ATTEMPTS).
  *
@@ -100,7 +104,9 @@
  *     links to that site's campaign map. Unset omits the link. Not hardcoded.
  *   MAX_BODY_BYTES (default 1048576)
  *   RESTORE_MAX_BYTES (default 8388608) cap for backup preview and restore uploads
- *   PASSWORD_RESET_TTL_MS (default 72 hours) lifetime of a one-time set-password code
+ *   PASSWORD_RESET_TTL_MS (default 72 hours) lifetime of a one-time code for an
+ *     account that has no password. A code for an account that already has a
+ *     password expires after 24 hours and does not use this setting.
  *   TRUST_PROXY (unset or 0: ignore X-Forwarded-For and rate-limit the socket
  *     address. Render is one proxy hop, so set TRUST_PROXY=1 there. The hop
  *     count is how many entries to trust from the right of X-Forwarded-For.)
@@ -1132,6 +1138,12 @@ function destroySession(token) {
   writeCollection("sessions", sessions);
 }
 
+function destroyAccountSessions(accountId) {
+  const id = Number(accountId);
+  const sessions = readCollection("sessions").filter((session) => Number(session.account_id) !== id);
+  writeCollection("sessions", sessions);
+}
+
 function objectRows(value) {
   return Array.isArray(value) ? value.filter((row) => row && typeof row === "object") : [];
 }
@@ -1970,6 +1982,19 @@ function passwordResetTtlMs() {
   return 72 * 60 * 60 * 1000;
 }
 
+// Accounts that already have a password get a shorter code. This does not
+// follow PASSWORD_RESET_TTL_MS, so a longer first-time window cannot stretch a reset.
+const PASSWORD_RESET_EXISTING_TTL_MS = 24 * 60 * 60 * 1000;
+
+function passwordResetKind(account) {
+  return accountNeedsPassword(account) ? "initial" : "reset";
+}
+
+function passwordResetLifetimeMs(account) {
+  if (passwordResetKind(account) === "reset") return PASSWORD_RESET_EXISTING_TTL_MS;
+  return passwordResetTtlMs();
+}
+
 function accountNeedsPassword(account) {
   return !account || !account.pass_hash || !account.pass_salt || account.needs_password === true;
 }
@@ -2008,15 +2033,32 @@ function publicPasswordAccount(account, players) {
   };
 }
 
+function publicResetAudit(row, accounts) {
+  const account = accounts.find((item) => Number(item.account_id) === Number(row.account_id));
+  return {
+    reset_id: row.reset_id,
+    account_id: row.account_id,
+    player_id: account && account.player_id != null ? account.player_id : null,
+    kind: row.kind === "reset" ? "reset" : "initial",
+    created_at: row.created_at || null,
+    created_by: row.created_by == null ? null : row.created_by,
+    used_at: row.used_at || null,
+    expires_at: row.expires_at || null,
+    status: passwordResetStatus(row)
+  };
+}
+
 function listPasswordResets(req, res) {
   const auth = getSession(req);
   const gate = requireRole(auth, ["campaign_admin"]);
   if (!gate.ok) return send(res, gate.status, { error: gate.error });
   const players = readCollection("players");
-  const accounts = readCollection("accounts")
+  const allAccounts = readCollection("accounts");
+  const accounts = allAccounts
     .filter((account) => accountNeedsPassword(account))
     .map((account) => publicPasswordAccount(account, players));
-  return send(res, 200, { accounts });
+  const resets = readCollection("password_resets").map((row) => publicResetAudit(row, allAccounts));
+  return send(res, 200, { accounts, resets });
 }
 
 async function createPasswordReset(req, res) {
@@ -2040,12 +2082,13 @@ async function createPasswordReset(req, res) {
   } else {
     return send(res, 400, { error: "player_id is required" });
   }
-  if (!accountNeedsPassword(account)) {
-    return send(res, 400, { error: "This account already has a password" });
+  if (account.role === "campaign_admin") {
+    return send(res, 403, { error: "Campaign admin accounts cannot be reset with a player code" });
   }
   const code = randomInvite();
   const now = new Date().toISOString();
-  const expires = new Date(Date.now() + passwordResetTtlMs()).toISOString();
+  const kind = passwordResetKind(account);
+  const expires = new Date(Date.now() + passwordResetLifetimeMs(account)).toISOString();
   const resets = readCollection("password_resets");
   resets.forEach((row) => {
     if (Number(row.account_id) === Number(account.account_id) && !row.used_at) row.used_at = now;
@@ -2057,13 +2100,15 @@ async function createPasswordReset(req, res) {
     expires_at: expires,
     used_at: null,
     created_at: now,
-    created_by: auth.account.account_id
+    created_by: auth.account.account_id,
+    kind
   });
   writeCollection("password_resets", resets);
   const display = formatInviteCode(code);
   return send(res, 201, {
     ok: true,
     code: display,
+    kind,
     login: account.login || null,
     player_id: account.player_id == null ? null : account.player_id,
     account_id: account.account_id,
@@ -2094,6 +2139,9 @@ async function redeemPasswordReset(req, res) {
   const accounts = readCollection("accounts");
   const idx = accounts.findIndex((account) => Number(account.account_id) === Number(row.account_id));
   if (idx < 0) return send(res, 400, { error: "That set-password code is not valid" });
+  if (accounts[idx].role === "campaign_admin") {
+    return send(res, 403, { error: "Campaign admin accounts cannot be reset with a player code" });
+  }
   const { salt, hash: passHash } = hashPassword(password);
   accounts[idx].pass_hash = passHash;
   accounts[idx].pass_salt = salt;
@@ -2101,6 +2149,7 @@ async function redeemPasswordReset(req, res) {
   row.used_at = new Date().toISOString();
   writeCollection("accounts", accounts);
   writeCollection("password_resets", resets);
+  destroyAccountSessions(accounts[idx].account_id);
   const { token, expires } = createSession(accounts[idx].account_id);
   return send(res, 200, {
     ok: true,
