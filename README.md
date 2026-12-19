@@ -46,7 +46,7 @@ The restart re-hashes the admin account and deletes `data/sessions.json`. Sign i
 | --- | --- | --- |
 | `PORT` | No | HTTP port. Default `3847`. Render sets this. |
 | `HOST` | No | Bind address. Default `0.0.0.0`. |
-| `DATA_DIR` | No | Directory for campaign JSON. Default `./data`. On Render, point this at the persistent disk (the blueprint uses `/var/data`). |
+| `DATA_DIR` | No | Directory for campaign JSON. Default `./data`. On Render, point this at the persistent disk (the blueprint uses `/var/data`). Calth files, when used, live under `DATA_DIR/calth/` and stay separate from Sunset campaign JSON. |
 | `CAMPAIGN_ADMIN_LOGIN` | No | Admin username. Default `admin`. |
 | `CAMPAIGN_ADMIN_PASSWORD` | Production | Password used when the admin account is created, and when a force-reset runs. |
 | `CAMPAIGN_ADMIN_FORCE_PASSWORD` | No | Set to `1` with `CAMPAIGN_ADMIN_PASSWORD` to re-hash the admin and delete every session on boot. Remove it after that restart. |
@@ -116,9 +116,12 @@ Deleting a player marks that player's forces **removed**. The rows stay, so old 
 
 Before a reset on a live game, use **Download backup** on the dashboard. The file includes players, forces, systems, games, meta (including private action notes), invites, notifications, and feedback. Password hashes and sessions are left out. Invite codes are included, so treat the file as secret. **Restore from backup** takes that same file: it shows a summary first, and replaces the campaign only after you type `RESTORE`. The server keeps a pre-restore copy under `DATA_DIR/backups/`. The file has no password hashes. On a new server the summary counts how many accounts will need a new password. Those players cannot sign in until the admin generates a one-time code on **Players** and they open **Log in → Set password**. The admin account already on that server keeps its password. The same Players page can reset a player who already has a password: **Reset password** on their row, then send the code. That code lasts 24 hours. When they use it, every existing session for that account ends and the old password stops working. A campaign admin account is not reset this way.
 
+The dashboard Download backup and Restore from backup flow stays Sunset JSON only, so existing backup files keep restoring. Calth state and photographs are stored separately under `DATA_DIR/calth/` and are not part of that JSON file. A campaign admin can download a combined zip from `GET /api/admin/backup/archive` (`sunset-heresy-backup.json` plus `calth/state.json` and `calth/photos/`). Restoring the Sunset JSON backup does not change Calth data. Calth itself is exported and imported through the admin-only `/api/calth/export` and `/api/calth/import` routes.
+
 ## Project structure
 
 - `server.js` — API and static server
+- `calth.js` — admin-only Battle of Calth storage and API
 - `index.html` — dashboard
 - `campaign_map.html`, `js/map.js` — sector map
 - `actions.html` — results waiting on a player
