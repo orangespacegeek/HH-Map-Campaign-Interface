@@ -1,0 +1,488 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const { spawn } = require("node:child_process");
+const fs = require("node:fs");
+const http = require("node:http");
+const os = require("node:os");
+const path = require("node:path");
+const test = require("node:test");
+const { emptyState, packZip, unpackZip } = require("../calth");
+
+const ROOT = path.join(__dirname, "..");
+const ADMIN_PW = "test-admin-pw-123";
+const SECRET_NOTE = "calth-secret-underworld-note";
+
+const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xd9, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07]);
+const PNG = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52
+]);
+const WEBP = Buffer.concat([
+  Buffer.from("RIFF"),
+  Buffer.from([0x10, 0x00, 0x00, 0x00]),
+  Buffer.from("WEBP"),
+  Buffer.from("VP8 "),
+  Buffer.from([0x00, 0x00, 0x00, 0x00])
+]);
+const GIF = Buffer.from("GIF89a............");
+
+function startServer(extraEnv = {}) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "hh-calth-"));
+  const port = 36000 + Math.floor(Math.random() * 20000);
+  const child = spawn(process.execPath, ["server.js"], {
+    cwd: ROOT,
+    env: {
+      ...process.env,
+      HOST: "127.0.0.1",
+      PORT: String(port),
+      DATA_DIR: dataDir,
+      CAMPAIGN_ADMIN_PASSWORD: ADMIN_PW,
+      CAMPAIGN_ADMIN_FORCE_PASSWORD: "1",
+      TRUST_PROXY: "",
+      AUTO_ADVANCE_INTERVAL_MS: "60000",
+      DISCORD_CAMPAIGN_WEBHOOK: "",
+      DISCORD_FEEDBACK_WEBHOOK: "",
+      ...extraEnv
+    },
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  let log = "";
+  const ready = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("server did not start\n" + log)), 8000);
+    const onData = (chunk) => {
+      log += chunk;
+      if (log.includes("Health:")) {
+        clearTimeout(timer);
+        resolve();
+      }
+    };
+    child.stdout.on("data", onData);
+    child.stderr.on("data", onData);
+    child.on("exit", (code) => {
+      clearTimeout(timer);
+      reject(new Error("server exited " + code + "\n" + log));
+    });
+  });
+  return {
+    dataDir,
+    base: "http://127.0.0.1:" + port,
+    ready,
+    stop() {
+      return new Promise((resolve) => {
+        child.removeAllListeners("exit");
+        child.once("exit", () => resolve());
+        child.kill("SIGTERM");
+        setTimeout(() => {
+          child.kill("SIGKILL");
+          resolve();
+        }, 2000);
+      });
+    }
+  };
+}
+
+async function api(ctx, token, method, pathname, body, headers = {}) {
+  const reqHeaders = { "X-SH-Request": "1", ...headers };
+  if (token) reqHeaders.Authorization = "Bearer " + token;
+  let payload;
+  if (body !== undefined) {
+    if (Buffer.isBuffer(body) || body instanceof Uint8Array) {
+      payload = body;
+      if (!reqHeaders["Content-Type"]) reqHeaders["Content-Type"] = "application/octet-stream";
+    } else if (typeof body === "string") {
+      payload = body;
+      if (!reqHeaders["Content-Type"]) reqHeaders["Content-Type"] = "application/json";
+    } else {
+      payload = JSON.stringify(body);
+      if (!reqHeaders["Content-Type"]) reqHeaders["Content-Type"] = "application/json";
+    }
+  }
+  const res = await fetch(ctx.base + pathname, {
+    method,
+    headers: reqHeaders,
+    body: payload
+  });
+  const buf = Buffer.from(await res.arrayBuffer());
+  const text = buf.toString("utf8");
+  let json = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = null;
+  }
+  return { status: res.status, json, text, buf, headers: res.headers };
+}
+
+function rawGet(ctx, token, pathname) {
+  return new Promise((resolve, reject) => {
+    const url = new URL(ctx.base);
+    const req = http.request(
+      {
+        hostname: url.hostname,
+        port: url.port,
+        path: pathname,
+        method: "GET",
+        headers: token ? { Authorization: "Bearer " + token } : {}
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (chunk) => chunks.push(chunk));
+        res.on("end", () => {
+          const buf = Buffer.concat(chunks);
+          resolve({ status: res.statusCode, text: buf.toString("utf8"), buf, headers: res.headers });
+        });
+      }
+    );
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+async function adminToken(ctx) {
+  const login = await api(ctx, null, "POST", "/api/auth/login", { login: "admin", password: ADMIN_PW });
+  assert.equal(login.status, 200, JSON.stringify(login.json));
+  return login.json.token;
+}
+
+async function signup(ctx, admin, name) {
+  const inv = await api(ctx, admin, "POST", "/api/auth/invites", { note: name });
+  assert.equal(inv.status, 201, JSON.stringify(inv.json));
+  const res = await api(ctx, null, "POST", "/api/auth/signup", {
+    invite_code: inv.json.invite.code,
+    login: name,
+    password: "botpass-xyz",
+    player_name: name,
+    display_name: name,
+    allegiance: "Loyalist"
+  });
+  assert.equal(res.status, 201, JSON.stringify(res.json));
+  return res.json.token;
+}
+
+function sampleState() {
+  const state = emptyState();
+  state.games["1"].vpUm = 8;
+  state.games["1"].vpWb = 3;
+  state.games["1"].objectiveUm = true;
+  state.games["1"].notes = SECRET_NOTE;
+  state.games["1"].lists.um = "https://example.com/lists/ultramarines";
+  state.games["2"].primeUnit = "Fulmentarus";
+  state.games["2"].primeFor = "um";
+  return state;
+}
+
+function photoFiles(dataDir) {
+  const dir = path.join(dataDir, "calth", "photos");
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir).filter((name) => !name.includes(".tmp-"));
+}
+
+function assertNoCalthLeak(text, label) {
+  assert.equal(String(text).includes(SECRET_NOTE), false, label + " leaked Calth notes");
+  assert.equal(String(text).includes("calth-campaign"), false, label + " leaked a Calth export name");
+  assert.equal(/"vpUm"/.test(String(text)), false, label + " leaked Calth victory points");
+}
+
+const CALTH_ROUTES = [
+  ["GET", "/api/calth/state"],
+  ["PUT", "/api/calth/state", emptyState()],
+  ["POST", "/api/calth/photos", JPEG, { "Content-Type": "image/jpeg" }],
+  ["GET", "/api/calth/photos/pdeadbeefdeadbeefdeadbeef"],
+  ["DELETE", "/api/calth/photos/pdeadbeefdeadbeefdeadbeef"],
+  ["GET", "/api/calth/export"],
+  ["POST", "/api/calth/import?preview=1", emptyState()],
+  ["POST", "/api/calth/import", { confirm: "IMPORT", import_token: "nope" }]
+];
+
+test("every /api/calth route rejects signed-out visitors and regular players", async () => {
+  const ctx = startServer();
+  try {
+    await ctx.ready;
+    const admin = await adminToken(ctx);
+    const player = await signup(ctx, admin, "calth_player");
+    for (const [method, pathname, body, headers] of CALTH_ROUTES) {
+      const anon = await api(ctx, null, method, pathname, body, headers);
+      assert.equal(anon.status, 401, method + " " + pathname + " anon " + JSON.stringify(anon.json));
+      const asPlayer = await api(ctx, player, method, pathname, body, headers);
+      assert.equal(asPlayer.status, 403, method + " " + pathname + " player " + JSON.stringify(asPlayer.json));
+      assert.match(asPlayer.json.error, /Insufficient role/);
+    }
+    assert.equal(fs.existsSync(path.join(ctx.dataDir, "calth", "state.json")), false);
+  } finally {
+    await ctx.stop();
+  }
+});
+
+test("admin can read a default Calth state and persist a validated save", async () => {
+  const ctx = startServer();
+  try {
+    await ctx.ready;
+    const admin = await adminToken(ctx);
+    const empty = await api(ctx, admin, "GET", "/api/calth/state");
+    assert.equal(empty.status, 200, empty.text);
+    assert.deepEqual(empty.json, emptyState());
+    assert.equal(fs.existsSync(path.join(ctx.dataDir, "calth", "state.json")), false);
+
+    const saved = await api(ctx, admin, "PUT", "/api/calth/state", sampleState());
+    assert.equal(saved.status, 200, saved.text);
+    assert.equal(saved.json.games["1"].notes, SECRET_NOTE);
+    const disk = JSON.parse(fs.readFileSync(path.join(ctx.dataDir, "calth", "state.json"), "utf8"));
+    assert.equal(disk.games["1"].vpUm, 8);
+    assert.equal(disk.games["2"].primeFor, "um");
+    const again = await api(ctx, admin, "GET", "/api/calth/state");
+    assert.equal(again.json.games["1"].notes, SECRET_NOTE);
+
+    const bad = await api(ctx, admin, "PUT", "/api/calth/state", { version: 5, games: {} });
+    assert.equal(bad.status, 400);
+    const still = JSON.parse(fs.readFileSync(path.join(ctx.dataDir, "calth", "state.json"), "utf8"));
+    assert.equal(still.games["1"].notes, SECRET_NOTE);
+
+    for (const name of ["players.json", "forces.json", "games.json", "meta.json", "systems.json"]) {
+      const fp = path.join(ctx.dataDir, name);
+      if (!fs.existsSync(fp)) continue;
+      assert.equal(fs.readFileSync(fp, "utf8").includes(SECRET_NOTE), false, name);
+    }
+  } finally {
+    await ctx.stop();
+  }
+});
+
+test("admin photo upload, read, and delete validate type, size, and path", async () => {
+  const ctx = startServer({ CALTH_PHOTO_MAX_BYTES: "2048" });
+  try {
+    await ctx.ready;
+    const admin = await adminToken(ctx);
+
+    const jpeg = await api(ctx, admin, "POST", "/api/calth/photos", JPEG, { "Content-Type": "image/jpeg" });
+    assert.equal(jpeg.status, 201, jpeg.text);
+    assert.match(jpeg.json.id, /^p[a-f0-9]{24}$/);
+    assert.equal(jpeg.json.mime, "image/jpeg");
+    assert.equal(jpeg.json.size, JPEG.length);
+    assert.equal(jpeg.json.url, "/api/calth/photos/" + jpeg.json.id);
+    assert.equal(photoFiles(ctx.dataDir).some((name) => name.startsWith(jpeg.json.id + ".")), true);
+
+    const png = await api(ctx, admin, "POST", "/api/calth/photos", PNG, { "Content-Type": "image/png" });
+    assert.equal(png.status, 201, png.text);
+    assert.equal(png.json.mime, "image/png");
+    const webp = await api(ctx, admin, "POST", "/api/calth/photos", WEBP, { "Content-Type": "image/webp" });
+    assert.equal(webp.status, 201, webp.text);
+    assert.equal(webp.json.mime, "image/webp");
+
+    const read = await api(ctx, admin, "GET", jpeg.json.url);
+    assert.equal(read.status, 200);
+    assert.equal(read.headers.get("content-type"), "image/jpeg");
+    assert.equal(read.headers.get("x-content-type-options"), "nosniff");
+    assert.match(read.headers.get("cache-control") || "", /private/);
+    assert.match(read.headers.get("cache-control") || "", /no-store/);
+    assert.deepEqual(read.buf, JPEG);
+
+    const mismatch = await api(ctx, admin, "POST", "/api/calth/photos", PNG, { "Content-Type": "image/jpeg" });
+    assert.equal(mismatch.status, 400);
+    const gif = await api(ctx, admin, "POST", "/api/calth/photos", GIF, { "Content-Type": "image/gif" });
+    assert.equal(gif.status, 400);
+    const huge = Buffer.concat([JPEG, Buffer.alloc(3000, 1)]);
+    const oversized = await api(ctx, admin, "POST", "/api/calth/photos", huge, { "Content-Type": "image/jpeg" });
+    assert.equal(oversized.status, 413);
+
+    const traversal = [
+      "/api/calth/photos/..%2Fstate",
+      "/api/calth/photos/%2e%2e%2fstate.json",
+      "/api/calth/photos/%2e%2e%2f%2e%2e%2fplayers.json",
+      "/api/calth/photos/foo%2f..%2f..%2fplayers.json"
+    ];
+    for (const pathname of traversal) {
+      const res = await rawGet(ctx, admin, pathname);
+      assert.equal(res.status === 400 || res.status === 404, true, pathname + " " + res.status + " " + res.text);
+      assert.equal(res.text.includes("player_id"), false, pathname);
+      assert.equal(String(res.headers["content-type"] || "").includes("image/jpeg"), false);
+    }
+    const dotted = await rawGet(ctx, admin, "/api/calth/photos/../state");
+    assert.equal(dotted.status === 200 || dotted.status === 400 || dotted.status === 404, true);
+    assert.equal(String(dotted.headers["content-type"] || "").includes("image/jpeg"), false);
+    assert.equal(dotted.text.includes("player_id"), false);
+
+    const removed = await api(ctx, admin, "DELETE", jpeg.json.url);
+    assert.equal(removed.status, 200, removed.text);
+    const missing = await api(ctx, admin, "GET", jpeg.json.url);
+    assert.equal(missing.status, 404);
+    assert.equal(photoFiles(ctx.dataDir).some((name) => name.startsWith(jpeg.json.id + ".")), false);
+  } finally {
+    await ctx.stop();
+  }
+});
+
+test("Calth export and import support preview, confirmed write, and reject bad archives", async () => {
+  const ctx = startServer();
+  try {
+    await ctx.ready;
+    const admin = await adminToken(ctx);
+    const saved = await api(ctx, admin, "PUT", "/api/calth/state", sampleState());
+    assert.equal(saved.status, 200, saved.text);
+
+    const jsonExport = await api(ctx, admin, "GET", "/api/calth/export");
+    assert.equal(jsonExport.status, 200, jsonExport.text);
+    assert.equal(jsonExport.json.games["1"].notes, SECRET_NOTE);
+    assert.match(jsonExport.headers.get("content-disposition") || "", /calth-campaign-.*\.json/);
+
+    const uploaded = await api(ctx, admin, "POST", "/api/calth/photos", JPEG, { "Content-Type": "image/jpeg" });
+    assert.equal(uploaded.status, 201, uploaded.text);
+    const withPhoto = sampleState();
+    withPhoto.games["1"].photos = [{ id: uploaded.json.id, caption: "Gate", include: true }];
+    assert.equal((await api(ctx, admin, "PUT", "/api/calth/state", withPhoto)).status, 200);
+
+    const zipExport = await api(ctx, admin, "GET", "/api/calth/export");
+    assert.equal(zipExport.status, 200);
+    assert.equal(zipExport.headers.get("content-type"), "application/zip");
+    const unpacked = unpackZip(zipExport.buf);
+    assert.equal(unpacked.ok, true, unpacked.error);
+    assert.equal(JSON.parse(unpacked.files["state.json"].toString("utf8")).games["1"].notes, SECRET_NOTE);
+    assert.equal(Buffer.compare(unpacked.files["photos/" + uploaded.json.id + ".jpg"], JPEG), 0);
+
+    const changed = emptyState();
+    changed.games["1"].notes = "temporary-overwrite";
+    assert.equal((await api(ctx, admin, "PUT", "/api/calth/state", changed)).status, 200);
+
+    const previewJson = await api(ctx, admin, "POST", "/api/calth/import?preview=1", sampleState());
+    assert.equal(previewJson.status, 200, previewJson.text);
+    assert.equal(previewJson.json.preview.kind, "json");
+    assert.equal(previewJson.json.preview.played, 1);
+    assert.equal((await api(ctx, admin, "GET", "/api/calth/state")).json.games["1"].notes, "temporary-overwrite");
+
+    const noConfirm = await api(ctx, admin, "POST", "/api/calth/import", sampleState());
+    assert.equal(noConfirm.status, 400);
+    const badConfirm = await api(ctx, admin, "POST", "/api/calth/import", {
+      confirm: "RESTORE",
+      import_token: previewJson.json.import_token
+    });
+    assert.equal(badConfirm.status, 400);
+    const confirmed = await api(ctx, admin, "POST", "/api/calth/import", {
+      confirm: "IMPORT",
+      import_token: previewJson.json.import_token
+    });
+    assert.equal(confirmed.status, 200, confirmed.text);
+    assert.equal((await api(ctx, admin, "GET", "/api/calth/state")).json.games["1"].notes, SECRET_NOTE);
+
+    const previewZip = await api(ctx, admin, "POST", "/api/calth/import?preview=1", zipExport.buf, {
+      "Content-Type": "application/zip"
+    });
+    assert.equal(previewZip.status, 200, previewZip.text);
+    assert.equal(previewZip.json.preview.kind, "zip");
+    assert.equal(previewZip.json.preview.photo_files, 1);
+    assert.equal((await api(ctx, admin, "PUT", "/api/calth/state", emptyState())).status, 200);
+    const zipWrite = await api(ctx, admin, "POST", "/api/calth/import", {
+      confirm: "IMPORT",
+      import_token: previewZip.json.import_token
+    });
+    assert.equal(zipWrite.status, 200, zipWrite.text);
+    const restoredPhoto = await api(ctx, admin, "GET", "/api/calth/photos/" + uploaded.json.id);
+    assert.equal(restoredPhoto.status, 200);
+    assert.deepEqual(restoredPhoto.buf, JPEG);
+
+    const malformed = await api(ctx, admin, "POST", "/api/calth/import?preview=1", "{not json");
+    assert.equal(malformed.status, 400);
+    const badState = await api(ctx, admin, "POST", "/api/calth/import?preview=1", { hello: 1 });
+    assert.equal(badState.status, 400);
+
+    const slip = packZip([
+      { name: "state.json", data: Buffer.from(JSON.stringify(emptyState())) },
+      { name: "../escape.jpg", data: JPEG }
+    ]);
+    const slipped = await api(ctx, admin, "POST", "/api/calth/import?preview=1", slip, {
+      "Content-Type": "application/zip"
+    });
+    assert.equal(slipped.status, 400, slipped.text);
+    assert.match(slipped.json.error, /unsafe path|Unexpected file/);
+    assert.equal(fs.existsSync(path.join(os.tmpdir(), "escape.jpg")), false);
+    assert.equal(fs.existsSync(path.join(ctx.dataDir, "escape.jpg")), false);
+
+    const nested = packZip([
+      { name: "state.json", data: Buffer.from(JSON.stringify(emptyState())) },
+      { name: "photos/../../etc/passwd", data: JPEG }
+    ]);
+    const nestedRes = await api(ctx, admin, "POST", "/api/calth/import?preview=1", nested, {
+      "Content-Type": "application/zip"
+    });
+    assert.equal(nestedRes.status, 400);
+
+    const before = fs.readFileSync(path.join(ctx.dataDir, "calth", "state.json"), "utf8");
+    const stale = await api(ctx, admin, "POST", "/api/calth/import", {
+      confirm: "IMPORT",
+      import_token: previewZip.json.import_token
+    });
+    assert.equal(stale.status, 400);
+    assert.equal(fs.readFileSync(path.join(ctx.dataDir, "calth", "state.json"), "utf8"), before);
+  } finally {
+    await ctx.stop();
+  }
+});
+
+test("Calth data stays off public routes, Sunset pages, and Sunset backup JSON", async () => {
+  const ctx = startServer();
+  try {
+    await ctx.ready;
+    const admin = await adminToken(ctx);
+    assert.equal((await api(ctx, admin, "PUT", "/api/calth/state", sampleState())).status, 200);
+    const photo = await api(ctx, admin, "POST", "/api/calth/photos", JPEG, { "Content-Type": "image/jpeg" });
+    assert.equal(photo.status, 201, photo.text);
+
+    const publicPaths = [
+      "/api/public/counts",
+      "/api/public/players",
+      "/api/public/forces",
+      "/api/public/systems",
+      "/api/public/games",
+      "/api/public/meta",
+      "/api/public/calth",
+      "/",
+      "/index.html",
+      "/campaign_map.html",
+      "/games.html",
+      "/health",
+      "/api/health"
+    ];
+    for (const pathname of publicPaths) {
+      const res = await api(ctx, null, "GET", pathname);
+      assertNoCalthLeak(res.text, pathname);
+      if (pathname === "/api/public/counts") {
+        assert.deepEqual(Object.keys(res.json).sort(), ["battles", "forces", "players", "systems"]);
+      }
+    }
+
+    const anonPhoto = await api(ctx, null, "GET", photo.json.url);
+    assert.equal(anonPhoto.status, 401);
+    const anonStateFile = await api(ctx, null, "GET", "/data/calth/state.json");
+    assert.equal(anonStateFile.status, 404);
+    const anonCalthPage = await api(ctx, null, "GET", "/calth");
+    assert.equal(anonCalthPage.status, 404);
+
+    const backup = await api(ctx, admin, "GET", "/api/admin/backup");
+    assert.equal(backup.status, 200);
+    assert.equal(backup.json.format, "sunset-heresy-backup");
+    assert.equal(Object.prototype.hasOwnProperty.call(backup.json, "calth"), false);
+    assertNoCalthLeak(backup.text, "sunset json backup");
+
+    const archive = await api(ctx, admin, "GET", "/api/admin/backup/archive");
+    assert.equal(archive.status, 200);
+    assert.equal(archive.headers.get("content-type"), "application/zip");
+    const unpacked = unpackZip(archive.buf);
+    assert.equal(unpacked.ok, true, unpacked.error);
+    const sunset = JSON.parse(unpacked.files["sunset-heresy-backup.json"].toString("utf8"));
+    assert.equal(sunset.format, "sunset-heresy-backup");
+    assert.equal(JSON.parse(unpacked.files["calth/state.json"].toString("utf8")).games["1"].notes, SECRET_NOTE);
+
+    const player = await signup(ctx, admin, "calth_archive_player");
+    assert.equal((await api(ctx, player, "GET", "/api/admin/backup/archive")).status, 403);
+    assert.equal((await api(ctx, null, "GET", "/api/admin/backup/archive")).status, 401);
+
+    const preview = await api(ctx, admin, "POST", "/api/admin/backup/preview", backup.json);
+    assert.equal(preview.status, 200, preview.text);
+    const restored = await api(ctx, admin, "POST", "/api/admin/backup/restore", {
+      confirm: "RESTORE",
+      restore_token: preview.json.restore_token
+    });
+    assert.equal(restored.status, 200, restored.text);
+    assert.equal((await api(ctx, admin, "GET", "/api/calth/state")).json.games["1"].notes, SECRET_NOTE);
+  } finally {
+    await ctx.stop();
+  }
+});
