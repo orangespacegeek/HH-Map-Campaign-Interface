@@ -10,13 +10,13 @@ Zip import requires every photo id listed in state to be present in the archive,
 
 If a referenced photograph is missing on disk, `GET /api/calth/export` returns 409 with `missing_photos` instead of a partial zip or a JSON fallback. JSON export is used only when state lists no photographs. `DELETE /api/calth/photos/:id` returns 409 while state still references that id, so a normal delete cannot create a dangling reference.
 
-`PUT /api/calth/state` may still name a photo id that is not on disk. That matches an on-device JSON import, which restores captions without picture bytes. Export stays blocked until those files exist or the references are removed.
+`PUT /api/calth/state` rejects a save that names a photo id with no file on disk, and returns 409 with `missing_photos`. JSON import still accepts an on-device JSON export that lists photographs without picture bytes, because that file never contained the images. Export stays blocked until those files exist or the references are removed.
 
 ## Atomic zip import
 
 A confirmed zip import stages the new photographs and `state.json` beside the live Calth directory, then swaps both into place. If any step fails, the previous state file and photos directory are restored. A failed import leaves the previous Calth campaign intact.
 
-JSON import replaces state only. Photograph files are left in place, matching the on-device JSON import.
+JSON import replaces state only. It does not add photograph files. After the write, orphan cleanup uses the same rules as a state save.
 
 Confirming an import writes the snapshot captured at preview time.
 
@@ -28,7 +28,9 @@ Confirming an import writes the snapshot captured at preview time.
 
 Uploads write files immediately. State references are saved separately, so a file can exist before it is attached to a game. Quota counts every photograph file on disk, including files not yet referenced, so unused uploads cannot fill the disk without limit.
 
-After a successful state save or import, photograph files that state does not reference are deleted. Export then includes only referenced files, and quota matches the files that remain.
+A state save or JSON import does not delete every unreferenced photograph. A file is removed only when the previous state referenced it, or when its modification time is older than 24 hours. Fresh uploads therefore survive a stale save from another tab. Abandoned uploads are cleaned up after the grace period. If the previous state cannot be read, cleanup deletes nothing.
+
+`DELETE /api/calth/photos/:id` returns 500 and leaves the file in place when `state.json` cannot be read, so a damaged campaign file cannot cause a referenced photograph to be removed.
 
 ## Zip directory entries
 

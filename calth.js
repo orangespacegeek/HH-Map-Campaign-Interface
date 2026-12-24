@@ -3,7 +3,7 @@
 /**
  * Battle of Calth storage and admin API.
  * Files live under DATA_DIR/calth/ and never mix with Sunset Heresy collections.
- * Approach notes: https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/cursor/calth-server-storage-d598/docs/calth-storage.md
+ * Approach notes: https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/main/docs/calth-storage.md
  */
 
 const fs = require("fs");
@@ -48,6 +48,7 @@ const RETIRED_FIELDS = [
   "depletedWb"
 ];
 const IMPORT_TOKEN_MS = 15 * 60 * 1000;
+const ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000;
 const pendingImports = new Map();
 
 const PHOTO_MAX_DEFAULT = 5 * 1024 * 1024;
@@ -604,7 +605,7 @@ function findEocd(buf) {
 }
 
 // Zip path checks. Directory entries are allowed when the path is otherwise safe.
-// https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/cursor/calth-server-storage-d598/docs/calth-storage.md
+// https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/main/docs/calth-storage.md
 function zipEntryPath(name) {
   if (typeof name !== "string") return "";
   return name.endsWith("/") ? name.slice(0, -1) : name;
@@ -767,7 +768,7 @@ function createCalthApi(deps) {
         continue;
       }
       if (!st.isFile()) continue;
-      out.push({ id: match[1], ext: match[2], name, path: fp, size: st.size });
+      out.push({ id: match[1], ext: match[2], name, path: fp, size: st.size, mtimeMs: st.mtimeMs });
     }
     return out;
   }
@@ -914,10 +915,18 @@ function createCalthApi(deps) {
   }
 
   function photoReferenced(id) {
+    return allPhotoIds(readStoredState().state).includes(id);
+  }
+
+  function missingReferencedPhotos(state) {
+    return allPhotoIds(state).filter((id) => !findPhoto(id));
+  }
+
+  function readPreviousStateForCleanup() {
     try {
-      return allPhotoIds(readStoredState().state).includes(id);
+      return readStoredState().state;
     } catch (_) {
-      return false;
+      return null;
     }
   }
 
@@ -930,7 +939,7 @@ function createCalthApi(deps) {
   }
 
   // Referenced photos only. Missing files are reported, never skipped.
-  // https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/cursor/calth-server-storage-d598/docs/calth-storage.md
+  // https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/main/docs/calth-storage.md
   function collectReferencedPhotos(state) {
     const photos = [];
     const missing = [];
@@ -968,12 +977,16 @@ function createCalthApi(deps) {
     };
   }
 
-  // Drop photograph files that state does not reference.
-  // https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/cursor/calth-server-storage-d598/docs/calth-storage.md
-  function cleanupOrphanPhotos(state) {
-    const keep = new Set(allPhotoIds(state));
+  // Drop detached or stale unreferenced photographs. Keep fresh uploads.
+  // https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/main/docs/calth-storage.md
+  function cleanupOrphanPhotos(nextState, previousState) {
+    if (!previousState) return;
+    const keep = new Set(allPhotoIds(nextState));
+    const previouslyReferenced = new Set(allPhotoIds(previousState));
+    const cutoff = Date.now() - ORPHAN_GRACE_MS;
     for (const file of listPhotoFiles()) {
       if (keep.has(file.id)) continue;
+      if (!previouslyReferenced.has(file.id) && file.mtimeMs >= cutoff) continue;
       try {
         fs.unlinkSync(resolvedInside(photosDir(), file.path));
       } catch (_) {}
@@ -1098,7 +1111,7 @@ function createCalthApi(deps) {
   }
 
   // Stage photos and state, then swap. Roll back if a step fails.
-  // https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/cursor/calth-server-storage-d598/docs/calth-storage.md
+  // https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/main/docs/calth-storage.md
   function applyZipImport(payload) {
     ensureCalthDirs();
     const dir = photosDir();
@@ -1151,8 +1164,9 @@ function createCalthApi(deps) {
   function applyImport(payload) {
     if (payload.kind === "zip") applyZipImport(payload);
     else {
+      const previous = readPreviousStateForCleanup();
       writeState(payload.state);
-      cleanupOrphanPhotos(payload.state);
+      cleanupOrphanPhotos(payload.state, previous);
     }
     return { ok: true, preview: previewSummary(payload) };
   }
@@ -1180,8 +1194,16 @@ function createCalthApi(deps) {
       }
       const checked = importStateObject(body);
       if (!checked.ok) return send(res, 400, { error: checked.errors[0] });
+      const missing = missingReferencedPhotos(checked.state);
+      if (missing.length) {
+        return send(res, 409, {
+          error: "Campaign state references photograph files that are not on the server.",
+          missing_photos: missing
+        });
+      }
+      const previous = readPreviousStateForCleanup();
       writeState(checked.state);
-      cleanupOrphanPhotos(checked.state);
+      cleanupOrphanPhotos(checked.state, previous);
       return send(res, 200, checked.state);
     }
     return send(res, 405, { error: "Method not allowed" });
@@ -1219,7 +1241,13 @@ function createCalthApi(deps) {
         });
       }
       if (method === "DELETE") {
-        if (photoReferenced(id)) {
+        let referenced;
+        try {
+          referenced = photoReferenced(id);
+        } catch (_) {
+          return send(res, 500, { error: "Calth state could not be read" });
+        }
+        if (referenced) {
           return send(res, 409, { error: "Remove this photograph from the campaign before deleting the file." });
         }
         if (!deletePhotoFile(id)) return send(res, 404, { error: "Photograph not found" });
@@ -1310,7 +1338,7 @@ function createCalthApi(deps) {
   }
 
   // Combined backup. Damaged Calth files are included raw or marked, never fatal.
-  // https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/cursor/calth-server-storage-d598/docs/calth-storage.md
+  // https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/main/docs/calth-storage.md
   function packAdminArchive(sunsetBackup) {
     const files = [
       { name: "sunset-heresy-backup.json", data: Buffer.from(JSON.stringify(sunsetBackup, null, 2) + "\n", "utf8") }

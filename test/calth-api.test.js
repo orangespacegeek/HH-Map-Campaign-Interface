@@ -627,6 +627,12 @@ test("orphan photos count toward quota and are removed after state no longer ref
     assert.equal(jsonExport.json.games["1"].photos.length, 0);
 
     assert.equal((await api(ctx, admin, "PUT", "/api/calth/state", emptyState())).status, 200);
+    assert.equal(photoFiles(ctx.dataDir).length, 2);
+    const old = new Date(Date.now() - 25 * 60 * 60 * 1000);
+    for (const name of photoFiles(ctx.dataDir)) {
+      fs.utimesSync(path.join(ctx.dataDir, "calth", "photos", name), old, old);
+    }
+    assert.equal((await api(ctx, admin, "PUT", "/api/calth/state", emptyState())).status, 200);
     assert.equal(photoFiles(ctx.dataDir).length, 0);
 
     const kept = await api(ctx, admin, "POST", "/api/calth/photos", JPEG, { "Content-Type": "image/jpeg" });
@@ -638,6 +644,10 @@ test("orphan photos count toward quota and are removed after state no longer ref
     assert.equal(orphan.status, 201, orphan.text);
     assert.equal((await api(ctx, admin, "PUT", "/api/calth/state", withPhoto)).status, 200);
     assert.equal(photoFiles(ctx.dataDir).some((name) => name.startsWith(kept.json.id + ".")), true);
+    assert.equal(photoFiles(ctx.dataDir).some((name) => name.startsWith(orphan.json.id + ".")), true);
+    const orphanName = photoFiles(ctx.dataDir).find((name) => name.startsWith(orphan.json.id + "."));
+    fs.utimesSync(path.join(ctx.dataDir, "calth", "photos", orphanName), old, old);
+    assert.equal((await api(ctx, admin, "PUT", "/api/calth/state", withPhoto)).status, 200);
     assert.equal(photoFiles(ctx.dataDir).some((name) => name.startsWith(orphan.json.id + ".")), false);
 
     const zipExport = await api(ctx, admin, "GET", "/api/calth/export");
@@ -698,6 +708,96 @@ test("zip import accepts a photos directory entry and still rejects unsafe paths
       "Content-Type": "application/zip"
     });
     assert.equal(absoluteRes.status, 400, absoluteRes.text);
+  } finally {
+    await ctx.stop();
+  }
+});
+
+test("a stale save does not delete a photograph uploaded by another tab", async () => {
+  const ctx = startServer();
+  try {
+    await ctx.ready;
+    const admin = await adminToken(ctx);
+    assert.equal((await api(ctx, admin, "PUT", "/api/calth/state", sampleState())).status, 200);
+    const tabB = (await api(ctx, admin, "GET", "/api/calth/state")).json;
+    const uploaded = await api(ctx, admin, "POST", "/api/calth/photos", JPEG, { "Content-Type": "image/jpeg" });
+    assert.equal(uploaded.status, 201, uploaded.text);
+
+    const staleSave = await api(ctx, admin, "PUT", "/api/calth/state", tabB);
+    assert.equal(staleSave.status, 200, staleSave.text);
+    const stillThere = await api(ctx, admin, "GET", uploaded.json.url);
+    assert.equal(stillThere.status, 200);
+    assert.deepEqual(stillThere.buf, JPEG);
+
+    const tabA = sampleState();
+    tabA.games["1"].photos = [{ id: uploaded.json.id, caption: "Gate", include: true }];
+    const attached = await api(ctx, admin, "PUT", "/api/calth/state", tabA);
+    assert.equal(attached.status, 200, attached.text);
+    assert.equal((await api(ctx, admin, "GET", uploaded.json.url)).status, 200);
+    const exported = await api(ctx, admin, "GET", "/api/calth/export");
+    assert.equal(exported.status, 200, exported.text);
+    assert.equal(exported.headers.get("content-type"), "application/zip");
+
+    const missing = sampleState();
+    missing.games["1"].photos = [{ id: "nosuchphoto", caption: "Gone", include: true }];
+    const rejected = await api(ctx, admin, "PUT", "/api/calth/state", missing);
+    assert.equal(rejected.status, 409, rejected.text);
+    assert.deepEqual(rejected.json.missing_photos, ["nosuchphoto"]);
+    assert.equal((await api(ctx, admin, "GET", "/api/calth/state")).json.games["1"].photos[0].id, uploaded.json.id);
+  } finally {
+    await ctx.stop();
+  }
+});
+
+test("simultaneous state saves keep a freshly uploaded photograph", async () => {
+  const ctx = startServer();
+  try {
+    await ctx.ready;
+    const admin = await adminToken(ctx);
+    assert.equal((await api(ctx, admin, "PUT", "/api/calth/state", sampleState())).status, 200);
+    const uploaded = await api(ctx, admin, "POST", "/api/calth/photos", JPEG, { "Content-Type": "image/jpeg" });
+    assert.equal(uploaded.status, 201, uploaded.text);
+
+    const stale = sampleState();
+    const attached = sampleState();
+    attached.games["1"].photos = [{ id: uploaded.json.id, caption: "Gate", include: true }];
+    const [first, second] = await Promise.all([
+      api(ctx, admin, "PUT", "/api/calth/state", stale),
+      api(ctx, admin, "PUT", "/api/calth/state", attached)
+    ]);
+    assert.equal(first.status, 200, first.text);
+    assert.equal(second.status, 200, second.text);
+
+    const current = (await api(ctx, admin, "GET", "/api/calth/state")).json;
+    const referenced = current.games["1"].photos.some((photo) => photo.id === uploaded.json.id);
+    const present = (await api(ctx, admin, "GET", uploaded.json.url)).status === 200;
+    assert.equal(referenced && !present, false, "a successful save left a dangling photograph reference");
+    if (referenced) {
+      const exported = await api(ctx, admin, "GET", "/api/calth/export");
+      assert.equal(exported.status, 200, exported.text);
+    } else {
+      assert.equal(present, true, "the stale save deleted a photograph that had never been attached");
+    }
+  } finally {
+    await ctx.stop();
+  }
+});
+
+test("DELETE does not remove a photograph when Calth state cannot be read", async () => {
+  const ctx = startServer();
+  try {
+    await ctx.ready;
+    const admin = await adminToken(ctx);
+    const uploaded = await api(ctx, admin, "POST", "/api/calth/photos", JPEG, { "Content-Type": "image/jpeg" });
+    assert.equal(uploaded.status, 201, uploaded.text);
+    const withPhoto = sampleState();
+    withPhoto.games["1"].photos = [{ id: uploaded.json.id, caption: "Gate", include: true }];
+    assert.equal((await api(ctx, admin, "PUT", "/api/calth/state", withPhoto)).status, 200);
+
+    fs.writeFileSync(path.join(ctx.dataDir, "calth", "state.json"), "{not-valid-calth");
+    const deleted = await api(ctx, admin, "DELETE", uploaded.json.url);
+    assert.equal(deleted.status, 500, deleted.text);
+    assert.equal(photoFiles(ctx.dataDir).some((name) => name.startsWith(uploaded.json.id + ".")), true);
   } finally {
     await ctx.stop();
   }
