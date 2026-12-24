@@ -1,0 +1,35 @@
+# Calth storage, export, and import
+
+This note records the approaches used by `calth.js`. Section comments in that file stay short and point here.
+
+Source tracker: the on-device Battle of Calth app stores campaign JSON separately from photograph bytes. JSON export has no picture files. Zip export is `state.json` plus `photos/<id>.jpg|webp`. This server keeps the same split under `DATA_DIR/calth/`.
+
+## Export and import consistency
+
+Zip import requires every photo id listed in state to be present in the archive, and every archive photo to be listed in state. Export therefore never writes a zip that omits a referenced file.
+
+If a referenced photograph is missing on disk, `GET /api/calth/export` returns 409 with `missing_photos` instead of a partial zip or a JSON fallback. JSON export is used only when state lists no photographs. `DELETE /api/calth/photos/:id` returns 409 while state still references that id, so a normal delete cannot create a dangling reference.
+
+`PUT /api/calth/state` may still name a photo id that is not on disk. That matches an on-device JSON import, which restores captions without picture bytes. Export stays blocked until those files exist or the references are removed.
+
+## Atomic zip import
+
+A confirmed zip import stages the new photographs and `state.json` beside the live Calth directory, then swaps both into place. If any step fails, the previous state file and photos directory are restored. A failed import leaves the previous Calth campaign intact.
+
+JSON import replaces state only. Photograph files are left in place, matching the on-device JSON import.
+
+Confirming an import writes the snapshot captured at preview time.
+
+## Combined admin archive
+
+`GET /api/admin/backup/archive` always includes the Sunset JSON backup. If `calth/state.json` is missing, the archive writes a clean empty Calth state. If the file is present but unreadable or invalid, the archive includes the raw bytes and `calth/STATE_UNREADABLE.txt`. Photograph files still on disk are added under `calth/photos/`. Missing referenced photographs are listed in `calth/MISSING_PHOTOS.txt`. The archive download does not 500 because Calth data is damaged.
+
+## Photograph quota and orphans
+
+Uploads write files immediately. State references are saved separately, so a file can exist before it is attached to a game. Quota counts every photograph file on disk, including files not yet referenced, so unused uploads cannot fill the disk without limit.
+
+After a successful state save or import, photograph files that state does not reference are deleted. Export then includes only referenced files, and quota matches the files that remain.
+
+## Zip directory entries
+
+`zip -r` adds directory entries such as `photos/`. Import skips a directory entry when the path is otherwise safe. Zip-slip, absolute paths, backslashes, drive letters, and unexpected file paths are still rejected.

@@ -486,3 +486,219 @@ test("Calth data stays off public routes, Sunset pages, and Sunset backup JSON",
     await ctx.stop();
   }
 });
+
+test("export refuses a zip that import would reject when a referenced photo is missing", async () => {
+  const ctx = startServer();
+  try {
+    await ctx.ready;
+    const admin = await adminToken(ctx);
+    const uploaded = await api(ctx, admin, "POST", "/api/calth/photos", JPEG, { "Content-Type": "image/jpeg" });
+    assert.equal(uploaded.status, 201, uploaded.text);
+    const withPhoto = sampleState();
+    withPhoto.games["1"].photos = [{ id: uploaded.json.id, caption: "Gate", include: true }];
+    assert.equal((await api(ctx, admin, "PUT", "/api/calth/state", withPhoto)).status, 200);
+
+    const blockedDelete = await api(ctx, admin, "DELETE", uploaded.json.url);
+    assert.equal(blockedDelete.status, 409, blockedDelete.text);
+
+    const photoPath = photoFiles(ctx.dataDir).find((name) => name.startsWith(uploaded.json.id + "."));
+    fs.unlinkSync(path.join(ctx.dataDir, "calth", "photos", photoPath));
+    const missingExport = await api(ctx, admin, "GET", "/api/calth/export");
+    assert.equal(missingExport.status, 409, missingExport.text);
+    assert.deepEqual(missingExport.json.missing_photos, [uploaded.json.id]);
+
+    const archive = await api(ctx, admin, "GET", "/api/admin/backup/archive");
+    assert.equal(archive.status, 200);
+    const unpackedArchive = unpackZip(archive.buf);
+    assert.equal(unpackedArchive.ok, true, unpackedArchive.error);
+    assert.match(unpackedArchive.files["calth/MISSING_PHOTOS.txt"].toString("utf8"), new RegExp(uploaded.json.id));
+
+    const cleared = sampleState();
+    assert.equal((await api(ctx, admin, "PUT", "/api/calth/state", cleared)).status, 200);
+    const jsonExport = await api(ctx, admin, "GET", "/api/calth/export");
+    assert.equal(jsonExport.status, 200, jsonExport.text);
+    const preview = await api(ctx, admin, "POST", "/api/calth/import?preview=1", jsonExport.json);
+    assert.equal(preview.status, 200, preview.text);
+    const confirmed = await api(ctx, admin, "POST", "/api/calth/import", {
+      confirm: "IMPORT",
+      import_token: preview.json.import_token
+    });
+    assert.equal(confirmed.status, 200, confirmed.text);
+  } finally {
+    await ctx.stop();
+  }
+});
+
+test("a failed zip import leaves the previous Calth state and photos intact", async () => {
+  const ctx = startServer();
+  try {
+    await ctx.ready;
+    const admin = await adminToken(ctx);
+    const uploaded = await api(ctx, admin, "POST", "/api/calth/photos", JPEG, { "Content-Type": "image/jpeg" });
+    const withPhoto = sampleState();
+    withPhoto.games["1"].photos = [{ id: uploaded.json.id, caption: "Gate", include: true }];
+    assert.equal((await api(ctx, admin, "PUT", "/api/calth/state", withPhoto)).status, 200);
+    const zipExport = await api(ctx, admin, "GET", "/api/calth/export");
+    assert.equal(zipExport.status, 200);
+
+    const replacement = emptyState();
+    replacement.games["1"].notes = "should-not-land";
+    replacement.games["1"].photos = [{ id: uploaded.json.id, caption: "Gate", include: true }];
+    const replacementZip = packZip([
+      { name: "state.json", data: Buffer.from(JSON.stringify(replacement)) },
+      { name: "photos/" + uploaded.json.id + ".jpg", data: JPEG }
+    ]);
+    const preview = await api(ctx, admin, "POST", "/api/calth/import?preview=1", replacementZip, {
+      "Content-Type": "application/zip"
+    });
+    assert.equal(preview.status, 200, preview.text);
+
+    const calthDir = path.join(ctx.dataDir, "calth");
+    fs.chmodSync(calthDir, 0o555);
+    const failed = await api(ctx, admin, "POST", "/api/calth/import", {
+      confirm: "IMPORT",
+      import_token: preview.json.import_token
+    });
+    fs.chmodSync(calthDir, 0o755);
+    assert.equal(failed.status >= 500, true, failed.text);
+    assert.equal((await api(ctx, admin, "GET", "/api/calth/state")).json.games["1"].notes, SECRET_NOTE);
+    const photo = await api(ctx, admin, "GET", uploaded.json.url);
+    assert.equal(photo.status, 200);
+    assert.deepEqual(photo.buf, JPEG);
+
+    const zipPreview = await api(ctx, admin, "POST", "/api/calth/import?preview=1", zipExport.buf, {
+      "Content-Type": "application/zip"
+    });
+    assert.equal(zipPreview.status, 200, zipPreview.text);
+    const zipWrite = await api(ctx, admin, "POST", "/api/calth/import", {
+      confirm: "IMPORT",
+      import_token: zipPreview.json.import_token
+    });
+    assert.equal(zipWrite.status, 200, zipWrite.text);
+    assert.equal((await api(ctx, admin, "GET", "/api/calth/state")).json.games["1"].photos[0].id, uploaded.json.id);
+  } finally {
+    try {
+      fs.chmodSync(path.join(ctx.dataDir, "calth"), 0o755);
+    } catch (_) {}
+    await ctx.stop();
+  }
+});
+
+test("a corrupt Calth state file does not break the combined admin archive", async () => {
+  const ctx = startServer();
+  try {
+    await ctx.ready;
+    const admin = await adminToken(ctx);
+    assert.equal((await api(ctx, admin, "PUT", "/api/calth/state", sampleState())).status, 200);
+    fs.writeFileSync(path.join(ctx.dataDir, "calth", "state.json"), "{not-valid-calth");
+
+    const archive = await api(ctx, admin, "GET", "/api/admin/backup/archive");
+    assert.equal(archive.status, 200, archive.text);
+    assert.equal(archive.headers.get("content-type"), "application/zip");
+    const unpacked = unpackZip(archive.buf);
+    assert.equal(unpacked.ok, true, unpacked.error);
+    const sunset = JSON.parse(unpacked.files["sunset-heresy-backup.json"].toString("utf8"));
+    assert.equal(sunset.format, "sunset-heresy-backup");
+    assert.equal(unpacked.files["calth/state.json"].toString("utf8"), "{not-valid-calth");
+    assert.match(unpacked.files["calth/STATE_UNREADABLE.txt"].toString("utf8"), /could not be read/);
+
+    const sunsetBackup = await api(ctx, admin, "GET", "/api/admin/backup");
+    assert.equal(sunsetBackup.status, 200);
+    assert.equal(sunsetBackup.json.format, "sunset-heresy-backup");
+  } finally {
+    await ctx.stop();
+  }
+});
+
+test("orphan photos count toward quota and are removed after state no longer references them", async () => {
+  const ctx = startServer({ CALTH_PHOTOS_MAX_COUNT: "2" });
+  try {
+    await ctx.ready;
+    const admin = await adminToken(ctx);
+    const first = await api(ctx, admin, "POST", "/api/calth/photos", JPEG, { "Content-Type": "image/jpeg" });
+    const second = await api(ctx, admin, "POST", "/api/calth/photos", PNG, { "Content-Type": "image/png" });
+    assert.equal(first.status, 201, first.text);
+    assert.equal(second.status, 201, second.text);
+    const blocked = await api(ctx, admin, "POST", "/api/calth/photos", WEBP, { "Content-Type": "image/webp" });
+    assert.equal(blocked.status, 413, blocked.text);
+
+    const jsonExport = await api(ctx, admin, "GET", "/api/calth/export");
+    assert.equal(jsonExport.status, 200, jsonExport.text);
+    assert.equal(jsonExport.json.games["1"].photos.length, 0);
+
+    assert.equal((await api(ctx, admin, "PUT", "/api/calth/state", emptyState())).status, 200);
+    assert.equal(photoFiles(ctx.dataDir).length, 0);
+
+    const kept = await api(ctx, admin, "POST", "/api/calth/photos", JPEG, { "Content-Type": "image/jpeg" });
+    assert.equal(kept.status, 201, kept.text);
+    const withPhoto = emptyState();
+    withPhoto.games["1"].photos = [{ id: kept.json.id, caption: "Keep", include: true }];
+    assert.equal((await api(ctx, admin, "PUT", "/api/calth/state", withPhoto)).status, 200);
+    const orphan = await api(ctx, admin, "POST", "/api/calth/photos", PNG, { "Content-Type": "image/png" });
+    assert.equal(orphan.status, 201, orphan.text);
+    assert.equal((await api(ctx, admin, "PUT", "/api/calth/state", withPhoto)).status, 200);
+    assert.equal(photoFiles(ctx.dataDir).some((name) => name.startsWith(kept.json.id + ".")), true);
+    assert.equal(photoFiles(ctx.dataDir).some((name) => name.startsWith(orphan.json.id + ".")), false);
+
+    const zipExport = await api(ctx, admin, "GET", "/api/calth/export");
+    assert.equal(zipExport.status, 200);
+    const unpacked = unpackZip(zipExport.buf);
+    assert.equal(unpacked.ok, true, unpacked.error);
+    assert.equal(Object.keys(unpacked.files).filter((name) => name.startsWith("photos/")).length, 1);
+    const preview = await api(ctx, admin, "POST", "/api/calth/import?preview=1", zipExport.buf, {
+      "Content-Type": "application/zip"
+    });
+    assert.equal(preview.status, 200, preview.text);
+  } finally {
+    await ctx.stop();
+  }
+});
+
+test("zip import accepts a photos directory entry and still rejects unsafe paths", async () => {
+  const ctx = startServer();
+  try {
+    await ctx.ready;
+    const admin = await adminToken(ctx);
+    const state = emptyState();
+    state.games["1"].photos = [{ id: "gatephoto", caption: "Gate", include: true }];
+    const zip = packZip([
+      { name: "photos/", data: Buffer.alloc(0) },
+      { name: "state.json", data: Buffer.from(JSON.stringify(state)) },
+      { name: "photos/gatephoto.jpg", data: JPEG }
+    ]);
+    const preview = await api(ctx, admin, "POST", "/api/calth/import?preview=1", zip, {
+      "Content-Type": "application/zip"
+    });
+    assert.equal(preview.status, 200, preview.text);
+    assert.equal(preview.json.preview.photo_files, 1);
+    const confirmed = await api(ctx, admin, "POST", "/api/calth/import", {
+      confirm: "IMPORT",
+      import_token: preview.json.import_token
+    });
+    assert.equal(confirmed.status, 200, confirmed.text);
+    const photo = await api(ctx, admin, "GET", "/api/calth/photos/gatephoto");
+    assert.equal(photo.status, 200);
+    assert.deepEqual(photo.buf, JPEG);
+
+    const slipDir = packZip([
+      { name: "../", data: Buffer.alloc(0) },
+      { name: "state.json", data: Buffer.from(JSON.stringify(emptyState())) }
+    ]);
+    const slipped = await api(ctx, admin, "POST", "/api/calth/import?preview=1", slipDir, {
+      "Content-Type": "application/zip"
+    });
+    assert.equal(slipped.status, 400, slipped.text);
+    assert.match(slipped.json.error, /unsafe path/);
+
+    const absolute = packZip([
+      { name: "/photos/", data: Buffer.alloc(0) },
+      { name: "state.json", data: Buffer.from(JSON.stringify(emptyState())) }
+    ]);
+    const absoluteRes = await api(ctx, admin, "POST", "/api/calth/import?preview=1", absolute, {
+      "Content-Type": "application/zip"
+    });
+    assert.equal(absoluteRes.status, 400, absoluteRes.text);
+  } finally {
+    await ctx.stop();
+  }
+});

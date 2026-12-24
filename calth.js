@@ -3,6 +3,7 @@
 /**
  * Battle of Calth storage and admin API.
  * Files live under DATA_DIR/calth/ and never mix with Sunset Heresy collections.
+ * Approach notes: https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/cursor/calth-server-storage-d598/docs/calth-storage.md
  */
 
 const fs = require("fs");
@@ -602,11 +603,23 @@ function findEocd(buf) {
   return -1;
 }
 
+// Zip path checks. Directory entries are allowed when the path is otherwise safe.
+// https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/cursor/calth-server-storage-d598/docs/calth-storage.md
+function zipEntryPath(name) {
+  if (typeof name !== "string") return "";
+  return name.endsWith("/") ? name.slice(0, -1) : name;
+}
+
+function isZipDirectory(name) {
+  return typeof name === "string" && name.endsWith("/") && name.length > 1;
+}
+
 function unsafeZipName(name) {
-  if (!name || name.includes("\0") || name.includes("\\") || name.startsWith("/") || /^[A-Za-z]:/.test(name)) {
+  const pathName = zipEntryPath(name);
+  if (!pathName || pathName.includes("\0") || pathName.includes("\\") || pathName.startsWith("/") || /^[A-Za-z]:/.test(pathName)) {
     return true;
   }
-  const parts = name.split("/");
+  const parts = pathName.split("/");
   return parts.some((part) => !part || part === "." || part === "..");
 }
 
@@ -661,6 +674,7 @@ function unpackZip(buf) {
     if (crc32(data) !== crc) return { ok: false, error: "Zip backup file checksum does not match." };
     uncompressed += data.length;
     if (uncompressed > zipUncompressedMaxBytes()) return { ok: false, error: "Zip backup is too large." };
+    if (isZipDirectory(name)) continue;
     files[name] = data;
   }
   return { ok: true, files };
@@ -899,6 +913,14 @@ function createCalthApi(deps) {
     return { id, mime: detected.mime, size: buf.length, url: "/api/calth/photos/" + id };
   }
 
+  function photoReferenced(id) {
+    try {
+      return allPhotoIds(readStoredState().state).includes(id);
+    } catch (_) {
+      return false;
+    }
+  }
+
   function deletePhotoFile(id) {
     const file = findPhoto(id);
     if (!file) return false;
@@ -907,14 +929,23 @@ function createCalthApi(deps) {
     return true;
   }
 
-  function collectExportPhotos(state) {
+  // Referenced photos only. Missing files are reported, never skipped.
+  // https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/cursor/calth-server-storage-d598/docs/calth-storage.md
+  function collectReferencedPhotos(state) {
     const photos = [];
+    const missing = [];
     for (const id of allPhotoIds(state)) {
       const file = findPhoto(id);
-      if (!file) continue;
+      if (!file) {
+        missing.push(id);
+        continue;
+      }
       const data = fs.readFileSync(file.path);
       const detected = detectImage(data);
-      if (!detected) continue;
+      if (!detected) {
+        missing.push(id);
+        continue;
+      }
       photos.push({
         id,
         mime: detected.mime,
@@ -922,7 +953,31 @@ function createCalthApi(deps) {
         data
       });
     }
-    return photos;
+    return { photos, missing };
+  }
+
+  function readPhotoRecord(file) {
+    const data = fs.readFileSync(file.path);
+    const detected = detectImage(data);
+    if (!detected) return null;
+    return {
+      id: file.id,
+      mime: detected.mime,
+      ext: detected.ext === "jpeg" ? "jpg" : detected.ext,
+      data
+    };
+  }
+
+  // Drop photograph files that state does not reference.
+  // https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/cursor/calth-server-storage-d598/docs/calth-storage.md
+  function cleanupOrphanPhotos(state) {
+    const keep = new Set(allPhotoIds(state));
+    for (const file of listPhotoFiles()) {
+      if (keep.has(file.id)) continue;
+      try {
+        fs.unlinkSync(resolvedInside(photosDir(), file.path));
+      } catch (_) {}
+    }
   }
 
   function packCalthZip(state, photos) {
@@ -1036,32 +1091,69 @@ function createCalthApi(deps) {
     return row.payload;
   }
 
-  function replacePhotos(photos) {
+  function removePath(target) {
+    try {
+      fs.rmSync(target, { recursive: true, force: true });
+    } catch (_) {}
+  }
+
+  // Stage photos and state, then swap. Roll back if a step fails.
+  // https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/cursor/calth-server-storage-d598/docs/calth-storage.md
+  function applyZipImport(payload) {
     ensureCalthDirs();
     const dir = photosDir();
-    const staging = path.join(calthRoot(), "photos-import-" + crypto.randomBytes(4).toString("hex"));
-    fs.mkdirSync(staging, { recursive: true });
+    const liveState = statePath();
+    const token = crypto.randomBytes(4).toString("hex");
+    const staging = path.join(calthRoot(), "photos-import-" + token);
+    const stagedState = liveState + ".import-" + token;
+    const previousPhotos = dir + ".prev-" + token;
+    const previousState = liveState + ".prev-" + token;
+    let movedPhotos = false;
+    let swappedPhotos = false;
+    let movedState = false;
+    let swappedState = false;
     try {
-      for (const photo of photos) {
+      fs.mkdirSync(staging, { recursive: true });
+      for (const photo of payload.photos || []) {
         if (!PHOTO_ID.test(photo.id)) throw httpError(400, "A photograph has a bad id.");
-        const dest = path.join(staging, photo.id + "." + photo.ext);
-        fs.writeFileSync(dest, photo.data);
+        fs.writeFileSync(path.join(staging, photo.id + "." + photo.ext), photo.data);
       }
-      const previous = dir + ".prev-" + crypto.randomBytes(4).toString("hex");
-      if (fs.existsSync(dir)) fs.renameSync(dir, previous);
+      atomicWrite(stagedState, JSON.stringify(payload.state, null, 2) + "\n");
+      if (fs.existsSync(dir)) {
+        fs.renameSync(dir, previousPhotos);
+        movedPhotos = true;
+      }
       fs.renameSync(staging, dir);
-      if (fs.existsSync(previous)) fs.rmSync(previous, { recursive: true, force: true });
+      swappedPhotos = true;
+      if (fs.existsSync(liveState)) {
+        fs.renameSync(liveState, previousState);
+        movedState = true;
+      }
+      fs.renameSync(stagedState, liveState);
+      swappedState = true;
+      if (movedPhotos) removePath(previousPhotos);
+      if (movedState) removePath(previousState);
     } catch (err) {
       try {
-        fs.rmSync(staging, { recursive: true, force: true });
+        if (swappedState && fs.existsSync(liveState)) fs.unlinkSync(liveState);
+        if (movedState && fs.existsSync(previousState)) fs.renameSync(previousState, liveState);
+        if (swappedPhotos && fs.existsSync(dir)) removePath(dir);
+        if (movedPhotos && fs.existsSync(previousPhotos)) fs.renameSync(previousPhotos, dir);
+      } catch (_) {}
+      removePath(staging);
+      try {
+        if (fs.existsSync(stagedState)) fs.unlinkSync(stagedState);
       } catch (_) {}
       throw err;
     }
   }
 
   function applyImport(payload) {
-    writeState(payload.state);
-    if (payload.kind === "zip") replacePhotos(payload.photos || []);
+    if (payload.kind === "zip") applyZipImport(payload);
+    else {
+      writeState(payload.state);
+      cleanupOrphanPhotos(payload.state);
+    }
     return { ok: true, preview: previewSummary(payload) };
   }
 
@@ -1089,6 +1181,7 @@ function createCalthApi(deps) {
       const checked = importStateObject(body);
       if (!checked.ok) return send(res, 400, { error: checked.errors[0] });
       writeState(checked.state);
+      cleanupOrphanPhotos(checked.state);
       return send(res, 200, checked.state);
     }
     return send(res, 405, { error: "Method not allowed" });
@@ -1126,6 +1219,9 @@ function createCalthApi(deps) {
         });
       }
       if (method === "DELETE") {
+        if (photoReferenced(id)) {
+          return send(res, 409, { error: "Remove this photograph from the campaign before deleting the file." });
+        }
         if (!deletePhotoFile(id)) return send(res, 404, { error: "Photograph not found" });
         return send(res, 200, { ok: true, deleted: id });
       }
@@ -1136,9 +1232,16 @@ function createCalthApi(deps) {
 
   function handleExport(req, res) {
     const stored = readStoredState();
-    const photos = collectExportPhotos(stored.state);
+    const collected = collectReferencedPhotos(stored.state);
+    if (collected.missing.length) {
+      return send(res, 409, {
+        error: "Calth export is missing photograph files.",
+        missing_photos: collected.missing
+      });
+    }
+    const photos = collected.photos;
     const day = new Date().toISOString().slice(0, 10);
-    if (!photos.length) {
+    if (!allPhotoIds(stored.state).length) {
       return send(res, 200, stored.state, {
         "Content-Disposition": 'attachment; filename="calth-campaign-' + day + '.json"'
       });
@@ -1202,18 +1305,53 @@ function createCalthApi(deps) {
 
   function snapshotForAdminBackup() {
     const stored = readStoredState();
-    const photos = collectExportPhotos(stored.state);
-    return { state: stored.state, photos, empty: stored.empty && photos.length === 0 };
+    const collected = collectReferencedPhotos(stored.state);
+    return { state: stored.state, photos: collected.photos, empty: stored.empty && collected.photos.length === 0 };
   }
 
+  // Combined backup. Damaged Calth files are included raw or marked, never fatal.
+  // https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/cursor/calth-server-storage-d598/docs/calth-storage.md
   function packAdminArchive(sunsetBackup) {
-    const snap = snapshotForAdminBackup();
     const files = [
-      { name: "sunset-heresy-backup.json", data: Buffer.from(JSON.stringify(sunsetBackup, null, 2) + "\n", "utf8") },
-      { name: "calth/state.json", data: Buffer.from(JSON.stringify(snap.state, null, 2) + "\n", "utf8") }
+      { name: "sunset-heresy-backup.json", data: Buffer.from(JSON.stringify(sunsetBackup, null, 2) + "\n", "utf8") }
     ];
-    for (const photo of snap.photos) {
+    const fp = statePath();
+    let parsed = null;
+    if (!fs.existsSync(fp)) {
+      files.push({
+        name: "calth/state.json",
+        data: Buffer.from(JSON.stringify(emptyState(), null, 2) + "\n", "utf8")
+      });
+      parsed = { ok: true, state: emptyState() };
+    } else {
+      const raw = fs.readFileSync(fp);
+      files.push({ name: "calth/state.json", data: raw });
+      try {
+        parsed = importStateObject(JSON.parse(raw.toString("utf8")));
+      } catch (_) {
+        parsed = { ok: false };
+      }
+      if (!parsed.ok) {
+        files.push({
+          name: "calth/STATE_UNREADABLE.txt",
+          data: Buffer.from("Calth state.json could not be read as a valid campaign file.\n", "utf8")
+        });
+        for (const file of listPhotoFiles()) {
+          const photo = readPhotoRecord(file);
+          if (photo) files.push({ name: "calth/photos/" + photo.id + "." + photo.ext, data: photo.data });
+        }
+        return packZip(files);
+      }
+    }
+    const collected = collectReferencedPhotos(parsed.state);
+    for (const photo of collected.photos) {
       files.push({ name: "calth/photos/" + photo.id + "." + photo.ext, data: photo.data });
+    }
+    if (collected.missing.length) {
+      files.push({
+        name: "calth/MISSING_PHOTOS.txt",
+        data: Buffer.from(collected.missing.join("\n") + "\n", "utf8")
+      });
     }
     return packZip(files);
   }
