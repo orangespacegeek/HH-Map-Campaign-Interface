@@ -35,3 +35,29 @@ A state save or JSON import does not delete every unreferenced photograph. A fil
 ## Zip directory entries
 
 `zip -r` adds directory entries such as `photos/`. Import skips a directory entry when the path is otherwise safe. Zip-slip, absolute paths, backslashes, drive letters, and unexpected file paths are still rejected.
+
+## Interrupted zip imports
+
+`createCalthApi` runs once when `server.js` loads, and cleans up folders left by a zip import that was interrupted, for example by a crash or restart. It removes leftover `photos-import-<token>` staging folders.
+
+A leftover `photos.prev-<token>` folder is the previous photos directory. It is deleted only while the live `photos` directory exists. If `photos` is missing, the import stopped after moving the live photos aside and before moving the new ones into place, so `photos.prev-<token>` is the only copy. In that case it is renamed back to `photos` instead of being deleted. If several such folders exist, the one whose `state.json.import-<token>` file is still present is preferred, then the most recently modified. The live `photos` directory is never removed. Leftover `state.json.import-*` and `state.json.prev-*` files are not touched.
+
+## HEAD requests
+
+An admin `HEAD` request to a Calth route is answered like the matching `GET`, with the same status and headers and no body. Routes that do not accept `GET`, such as `POST /api/calth/import`, still return 405. Authentication is checked first, so signed-out visitors and players get the same 401 or 403 as for `GET`.
+
+## Environment variables
+
+| Variable | Default | Accepted range | Meaning |
+| --- | --- | --- | --- |
+| `CALTH_PHOTO_MAX_BYTES` | 5 MiB | 1 KiB to 16 MiB | Maximum size of one uploaded or imported photograph. |
+| `CALTH_PHOTOS_MAX_BYTES` | 80 MiB | 4 KiB to 256 MiB | Maximum total size of all Calth photograph files. |
+| `CALTH_PHOTOS_MAX_COUNT` | 192 | 1 to 512 | Maximum number of Calth photograph files on disk, including uploads not yet attached to a game. |
+| `CALTH_IMPORT_MAX_BYTES` | 32 MiB | 1 KiB to 64 MiB | Maximum size of an import upload. |
+| `CALTH_ZIP_MAX_BYTES` | 64 MiB | 4 KiB to 128 MiB | Maximum total uncompressed size of a zip backup being read. |
+
+A value that is missing, not a number, or below the minimum falls back to the default. A value above the maximum is capped at the maximum.
+
+## Admin archive is download-only
+
+The zip from `GET /api/admin/backup/archive` is a download for safekeeping. It cannot be imported through `POST /api/calth/import`. It stores Calth files under `calth/` (`calth/state.json` and `calth/photos/...`) next to `sunset-heresy-backup.json`, while Calth zip import expects `state.json` at the top level and photographs under `photos/`, and rejects any other path. To restore Calth, use the zip from `GET /api/calth/export`.

@@ -863,3 +863,111 @@ test("JSON import with missing photos does not lock later saves or deletes", asy
     await ctx.stop();
   }
 });
+
+function rawRequest(ctx, token, method, pathname) {
+  return new Promise((resolve, reject) => {
+    const url = new URL(ctx.base);
+    const req = http.request(
+      {
+        hostname: url.hostname,
+        port: url.port,
+        path: pathname,
+        method,
+        headers: token ? { Authorization: "Bearer " + token } : {}
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (chunk) => chunks.push(chunk));
+        res.on("end", () => {
+          const buf = Buffer.concat(chunks);
+          resolve({ status: res.statusCode, text: buf.toString("utf8"), buf, headers: res.headers });
+        });
+      }
+    );
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+function calthEntries(dataDir) {
+  const dir = path.join(dataDir, "calth");
+  return fs.existsSync(dir) ? fs.readdirSync(dir).sort() : [];
+}
+
+test("HEAD on Calth GET routes matches GET without a body", async () => {
+  const ctx = startServer();
+  try {
+    await ctx.ready;
+    const admin = await adminToken(ctx);
+    const player = await signup(ctx, admin, "calth-head-player");
+    const upload = await api(ctx, admin, "POST", "/api/calth/photos", JPEG, { "Content-Type": "image/jpeg" });
+    assert.equal(upload.status, 201, upload.text);
+
+    for (const pathname of ["/api/calth/state", "/api/calth/export", upload.json.url, "/api/calth/photos/pmissingmissing"]) {
+      const get = await rawRequest(ctx, admin, "GET", pathname);
+      const head = await rawRequest(ctx, admin, "HEAD", pathname);
+      assert.equal(head.status, get.status, pathname);
+      assert.equal(head.buf.length, 0, pathname + " HEAD returned a body");
+      assert.equal(head.headers["content-type"], get.headers["content-type"], pathname);
+    }
+    const state = await rawRequest(ctx, admin, "HEAD", "/api/calth/state");
+    assert.equal(state.status, 200);
+
+    assert.equal((await rawRequest(ctx, admin, "HEAD", "/api/calth/import")).status, 405);
+    assert.equal((await rawRequest(ctx, null, "HEAD", "/api/calth/state")).status, 401);
+    assert.equal((await rawRequest(ctx, player, "HEAD", "/api/calth/state")).status, 403);
+  } finally {
+    await ctx.stop();
+  }
+});
+
+test("startup removes folders left by crashed zip imports but keeps the only photo copy", async () => {
+  const first = startServer();
+  let dataDir;
+  try {
+    await first.ready;
+    dataDir = first.dataDir;
+    const admin = await adminToken(first);
+    const upload = await api(first, admin, "POST", "/api/calth/photos", JPEG, { "Content-Type": "image/jpeg" });
+    assert.equal(upload.status, 201, upload.text);
+  } finally {
+    await first.stop();
+  }
+  const root = path.join(dataDir, "calth");
+  const live = path.join(root, "photos");
+  const liveFiles = fs.readdirSync(live).sort();
+  assert.equal(liveFiles.length, 1);
+
+  // Leftovers while the live photos directory exists.
+  fs.mkdirSync(path.join(root, "photos-import-00aa11bb"));
+  fs.writeFileSync(path.join(root, "photos-import-00aa11bb", "staged.jpg"), JPEG);
+  fs.mkdirSync(path.join(root, "photos.prev-00aa11bb"));
+  const second = startServer({ DATA_DIR: dataDir });
+  try {
+    await second.ready;
+    assert.deepEqual(calthEntries(dataDir).filter((name) => name !== "state.json"), ["photos"]);
+    assert.deepEqual(fs.readdirSync(live).sort(), liveFiles);
+  } finally {
+    await second.stop();
+  }
+
+  // Crash after the live photos were moved aside and before the new ones were swapped in.
+  fs.renameSync(live, path.join(root, "photos.prev-11223344"));
+  fs.mkdirSync(path.join(root, "photos-import-11223344"));
+  fs.writeFileSync(path.join(root, "state.json.import-11223344"), "{}\n");
+  fs.mkdirSync(path.join(root, "photos.prev-55667788"));
+  const third = startServer({ DATA_DIR: dataDir });
+  try {
+    await third.ready;
+    assert.equal(fs.existsSync(live), true, "previous photos were not restored");
+    assert.deepEqual(fs.readdirSync(live).sort(), liveFiles);
+    assert.deepEqual(fs.readFileSync(path.join(live, liveFiles[0])), JPEG);
+    assert.equal(calthEntries(dataDir).some((name) => name.startsWith("photos-import-") || name.startsWith("photos.prev-")), false);
+    const admin = await adminToken(third);
+    const photo = await api(third, admin, "GET", "/api/calth/photos/" + liveFiles[0].split(".")[0]);
+    assert.equal(photo.status, 200);
+    assert.deepEqual(photo.buf, JPEG);
+  } finally {
+    await third.stop();
+  }
+});

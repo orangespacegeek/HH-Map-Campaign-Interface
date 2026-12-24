@@ -720,19 +720,6 @@ function createCalthApi(deps) {
     return resolved;
   }
 
-  function atomicWriteBuffer(fp, buf) {
-    const tmp = fp + ".tmp-" + process.pid + "-" + crypto.randomBytes(4).toString("hex");
-    try {
-      fs.writeFileSync(tmp, buf);
-      fs.renameSync(tmp, fp);
-    } catch (err) {
-      try {
-        fs.unlinkSync(tmp);
-      } catch (_) {}
-      throw err;
-    }
-  }
-
   function readStoredState() {
     const fp = statePath();
     if (!fs.existsSync(fp)) return { empty: true, state: emptyState() };
@@ -781,17 +768,6 @@ function createCalthApi(deps) {
 
   function photosTotalSize() {
     return listPhotoFiles().reduce((sum, file) => sum + file.size, 0);
-  }
-
-  function photoMeta(file) {
-    const buf = fs.readFileSync(file.path);
-    const detected = detectImage(buf);
-    return {
-      id: file.id,
-      mime: detected ? detected.mime : "application/octet-stream",
-      size: file.size,
-      url: "/api/calth/photos/" + file.id
-    };
   }
 
   function requireAdmin(req, res) {
@@ -910,7 +886,7 @@ function createCalthApi(deps) {
     if (path.basename(dest) !== id + "." + detected.ext) {
       throw httpError(500, "Refusing to write outside the Calth data directory");
     }
-    atomicWriteBuffer(dest, buf);
+    atomicWrite(dest, buf);
     return { id, mime: detected.mime, size: buf.length, url: "/api/calth/photos/" + id };
   }
 
@@ -1123,6 +1099,55 @@ function createCalthApi(deps) {
     try {
       fs.rmSync(target, { recursive: true, force: true });
     } catch (_) {}
+  }
+
+  const IMPORT_STAGING_DIR = /^photos-import-[0-9a-f]+$/;
+  const PREVIOUS_PHOTOS_DIR = /^photos\.prev-([0-9a-f]+)$/;
+
+  function isRealDirectory(target) {
+    try {
+      return fs.lstatSync(target).isDirectory();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // Remove folders left by crashed zip imports. Never drop the only photo copy.
+  // https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/main/docs/calth-storage.md
+  function cleanupInterruptedImports() {
+    const root = calthRoot();
+    let names;
+    try {
+      names = fs.readdirSync(root);
+    } catch (_) {
+      return;
+    }
+    const live = photosDir();
+    const previous = [];
+    for (const name of names) {
+      const target = path.join(root, name);
+      if (!isRealDirectory(target)) continue;
+      if (IMPORT_STAGING_DIR.test(name)) {
+        removePath(target);
+        continue;
+      }
+      const match = PREVIOUS_PHOTOS_DIR.exec(name);
+      if (match) previous.push({ target, token: match[1], mtimeMs: fs.statSync(target).mtimeMs });
+    }
+    if (!previous.length) return;
+    if (!fs.existsSync(live)) {
+      const staged = previous.filter((row) => fs.existsSync(statePath() + ".import-" + row.token));
+      const candidates = staged.length ? staged : previous;
+      candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+      try {
+        fs.renameSync(candidates[0].target, live);
+        previous.splice(previous.indexOf(candidates[0]), 1);
+      } catch (_) {
+        return;
+      }
+    }
+    if (!isRealDirectory(live)) return;
+    for (const row of previous) removePath(row.target);
   }
 
   // Stage photos and state, then swap. Roll back if a step fails.
@@ -1342,6 +1367,8 @@ function createCalthApi(deps) {
   async function handle(req, res, parts, method) {
     const auth = requireAdmin(req, res);
     if (!auth) return;
+    // HEAD is answered like GET; Node omits the body.
+    if (method === "HEAD") method = "GET";
     if (parts.length === 2 && parts[1] === "state") return handleState(req, res, method);
     if (parts[1] === "photos") return handlePhotos(req, res, parts, method);
     if (parts.length === 2 && parts[1] === "export" && method === "GET") return handleExport(req, res);
@@ -1405,6 +1432,8 @@ function createCalthApi(deps) {
     return packZip(files);
   }
 
+  cleanupInterruptedImports();
+
   return {
     handle,
     emptyState,
@@ -1418,9 +1447,6 @@ function createCalthApi(deps) {
 module.exports = {
   createCalthApi,
   emptyState,
-  validateState,
-  importStateObject,
-  detectImage,
   packZip,
   unpackZip
 };
