@@ -1070,9 +1070,6 @@ async function addGamePhotos(gameId, files) {
       await persistState();
     });
   }
-  if (canSave) {
-    await saves.enqueue(() => persistState());
-  }
   if (problems.length) flash = { type: "error", text: problems.join(" ") };
   render();
 }

@@ -61,7 +61,7 @@ export function pixelsAreUnrotated(image, bytes, orientation) {
   if (!orientation || orientation === 1) return false;
   if (orientation < 5 || orientation > 8) return false;
   const stored = readJpegSize(bytes);
-  if (!stored) return false;
+  if (!stored || stored.width === stored.height) return false;
   return image.width === stored.width && image.height === stored.height;
 }
 

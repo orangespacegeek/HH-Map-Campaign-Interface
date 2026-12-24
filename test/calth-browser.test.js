@@ -1,7 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { spawn } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -10,6 +10,8 @@ const test = require("node:test");
 const ROOT = path.join(__dirname, "..");
 const ADMIN_PW = "test-admin-pw-123";
 const CHROME = process.env.CHROME || "google-chrome";
+const chromeProbe = spawnSync(CHROME, ["--version"], { encoding: "utf8" });
+const chromeReady = !chromeProbe.error && chromeProbe.status === 0;
 
 function startServer() {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "hh-calth-browser-"));
@@ -50,12 +52,19 @@ function startServer() {
     ready,
     stop() {
       return new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          fs.rmSync(dataDir, { recursive: true, force: true });
+          resolve();
+        };
         child.removeAllListeners("exit");
-        child.once("exit", () => resolve());
+        child.once("exit", finish);
         child.kill("SIGTERM");
         setTimeout(() => {
           child.kill("SIGKILL");
-          resolve();
+          finish();
         }, 2000);
       });
     }
@@ -153,6 +162,7 @@ async function launchChrome() {
   }
   if (!version) {
     child.kill("SIGKILL");
+    fs.rmSync(dir, { recursive: true, force: true });
     throw new Error("Chrome did not start");
   }
   const targets = await (await fetch("http://127.0.0.1:" + port + "/json/list")).json();
@@ -167,7 +177,23 @@ async function launchChrome() {
     page,
     async stop() {
       page.close();
-      child.kill("SIGTERM");
+      await new Promise((resolve) => {
+        child.once("exit", resolve);
+        child.kill("SIGTERM");
+        setTimeout(() => {
+          child.kill("SIGKILL");
+          resolve();
+        }, 2000);
+      });
+      for (let attempt = 0; attempt < 8; attempt++) {
+        try {
+          fs.rmSync(dir, { recursive: true, force: true });
+          break;
+        } catch (err) {
+          if (attempt === 7) throw err;
+          await new Promise((resolve) => setTimeout(resolve, 150));
+        }
+      }
     }
   };
 }
@@ -201,7 +227,7 @@ async function openCalth(page, base, token) {
   throw new Error("Calth page did not load");
 }
 
-test("Chrome keeps orientation 6 and 7 photographs upright", { timeout: 30000 }, async () => {
+test("Chrome keeps orientation 6 and 7 photographs upright", { timeout: 30000, skip: !chromeReady }, async () => {
   const ctx = startServer();
   const chrome = await launchChrome();
   try {
@@ -235,13 +261,57 @@ test("Chrome keeps orientation 6 and 7 photographs upright", { timeout: 30000 },
       assert.equal(prepared.bitmapWidth, 40);
       assert.equal(prepared.bitmapHeight, 80);
     }
+
+    const square = await evaluate(chrome.page, `(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 40;
+      canvas.height = 40;
+      const g = canvas.getContext("2d");
+      g.fillStyle = "#ff0000";
+      g.fillRect(0, 0, 20, 20);
+      g.fillStyle = "#00ff00";
+      g.fillRect(20, 0, 20, 20);
+      g.fillStyle = "#0000ff";
+      g.fillRect(0, 20, 20, 20);
+      g.fillStyle = "#ffff00";
+      g.fillRect(20, 20, 20, 20);
+      return canvas.toDataURL("image/jpeg", 0.95).split(",")[1];
+    })()`);
+    const squareTagged = withOrientation(Buffer.from(square, "base64"), 6).toString("base64");
+    const squarePhoto = await evaluate(chrome.page, `(async () => {
+      const mod = await import("/calth/js/photo-image.js");
+      const raw = Uint8Array.from(atob(${JSON.stringify(squareTagged)}), (ch) => ch.charCodeAt(0));
+      const oriented = await createImageBitmap(new Blob([raw], { type: "image/jpeg" }));
+      const sample = (bitmap, x, y) => {
+        const canvas = document.createElement("canvas");
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        const g = canvas.getContext("2d");
+        g.drawImage(bitmap, 0, 0);
+        return [...g.getImageData(x, y, 1, 1).data.slice(0, 3)];
+      };
+      const expected = sample(oriented, 8, 8);
+      const file = new File([raw], "square.jpg", { type: "image/jpeg" });
+      const photo = await mod.preparePhoto(file);
+      const bitmap = await createImageBitmap(new Blob([photo.bytes], { type: photo.type }));
+      return {
+        width: photo.width,
+        height: photo.height,
+        expected,
+        actual: sample(bitmap, 8, 8)
+      };
+    })()`);
+    assert.equal(squarePhoto.width, 40);
+    assert.equal(squarePhoto.height, 40);
+    for (let i = 0; i < 3; i++) {
+      assert.ok(Math.abs(squarePhoto.actual[i] - squarePhoto.expected[i]) < 40, "square orientation 6 pixel " + i);
+    }
   } finally {
-    await chrome.stop();
-    await ctx.stop();
+    try { await chrome.stop(); } finally { await ctx.stop(); }
   }
 });
 
-test("later Calth edits survive a slow save, reset, and a failed photo file delete", { timeout: 40000 }, async () => {
+test("later Calth edits survive a slow save, reset, and a failed photo file delete", { timeout: 40000, skip: !chromeReady }, async () => {
   const ctx = startServer();
   const chrome = await launchChrome();
   try {
@@ -296,7 +366,7 @@ test("later Calth edits survive a slow save, reset, and a failed photo file dele
       canvas.getContext("2d").fillRect(0, 0, 32, 24);
       return canvas.toDataURL("image/jpeg", 0.9).split(",")[1];
     })()`);
-    const photoPath = path.join(os.tmpdir(), "calth-browser-photo.jpg");
+    const photoPath = path.join(os.tmpdir(), "calth-browser-photo-" + process.pid + ".jpg");
     fs.writeFileSync(photoPath, Buffer.from(jpeg, "base64"));
 
     delayPut = 800;
@@ -335,7 +405,7 @@ test("later Calth edits survive a slow save, reset, and a failed photo file dele
     assert.equal(afterDelete.games["1"].vpWb, 2);
     assert.equal((afterDelete.games["1"].photos || []).length, 0);
   } finally {
-    await chrome.stop();
-    await ctx.stop();
+    fs.rmSync(path.join(os.tmpdir(), "calth-browser-photo-" + process.pid + ".jpg"), { force: true });
+    try { await chrome.stop(); } finally { await ctx.stop(); }
   }
 });
