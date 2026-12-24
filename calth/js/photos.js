@@ -1,9 +1,5 @@
-/**
- * Photograph metadata. The picture bytes live in IndexedDB, not here.
- * Longest-edge maths and JPEG orientation/GPS tags are pure so they can
- * be tested without a canvas. Re-encoding through a canvas, which drops
- * EXIF, runs in the browser.
- */
+// Photograph metadata and report selection. Picture bytes live on the server.
+// Approach notes: https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/main/docs/calth-frontend.md
 
 export const PHOTO_MAX_EDGE = 1600;
 export const PHOTO_QUALITY = 0.8;

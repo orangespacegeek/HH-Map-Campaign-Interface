@@ -31,7 +31,8 @@ import {
   warlordRestrictions,
 } from "./rules.js";
 import { preparePhoto } from "./photo-image.js";
-import { allPhotoIds, includedForReport } from "./photos.js";
+import { MAX_PHOTOS, allPhotoIds, includedForReport } from "./photos.js";
+import { cloneState, createSaveQueue, shouldApplySave } from "./save-queue.js";
 import { buildMarkdown, buildPlainText, discordWarning, presentReport } from "./report.js";
 import { drawReportCard, loadReportFonts } from "./report-image.js";
 import {
@@ -41,13 +42,15 @@ import {
   loadPhoto,
   loadState,
   previewImport,
+  clearBrowserBackup,
   readBrowserBackup,
   saveState,
   uploadPhoto,
 } from "./server-api.js";
 
 const photoUrls = new Map();
-let storageLine = "Results and photographs are saved on the campaign server.";
+const storageLine = "Results and photographs are saved on the campaign server.";
+const saves = createSaveQueue();
 
 const app = document.querySelector("#app");
 
@@ -61,7 +64,6 @@ let copyFallback = null;
 let rendering = false;
 let importPreview = null;
 let browserBackup = null;
-let saveChain = Promise.resolve();
 
 render();
 bootCampaign();
@@ -72,7 +74,7 @@ function handleApiError(error) {
     return "Sign in as the campaign admin to open this tracker.";
   }
   if (error && error.status === 403) {
-    location.href = "/calth/denied";
+    location.href = "/calth/denied.html";
     return "This tracker is only for the campaign admin.";
   }
   return (error && error.message) || "The request failed.";
@@ -108,13 +110,19 @@ function commit(result) {
   }
   flash = warnings.length ? { type: "warn", text: warnings.join(" ") } : { type: "ok", text: "Saving…" };
   render();
-  saveChain = saveChain.then(() => persistState(warnings)).catch(() => {});
+  saves.markEdit();
+  saves.enqueue(() => persistState(warnings));
 }
 
 async function persistState(warnings = []) {
+  const started = saves.current();
+  const snapshot = cloneState(state);
   try {
-    state = await saveState(state);
-    flash = warnings.length ? { type: "warn", text: warnings.join(" ") } : { type: "ok", text: "Saved." };
+    const saved = await saveState(snapshot);
+    if (shouldApplySave(started, saves.current())) {
+      state = saved;
+      flash = warnings.length ? { type: "warn", text: warnings.join(" ") } : { type: "ok", text: "Saved." };
+    }
   } catch (error) {
     flash = { type: "error", text: "The edit is still on screen, but it was not saved. " + handleApiError(error) };
   }
@@ -671,17 +679,22 @@ function cancelImportPreview() {
 
 async function confirmPendingImport() {
   if (!importPreview?.import_token) return;
-  try {
-    await confirmImport(importPreview.import_token);
-    importPreview = null;
-    state = await loadState();
-    canSave = true;
-    await hydratePhotos();
-    flash = { type: "ok", text: "Import confirmed. The campaign on the server has been replaced." };
-  } catch (error) {
-    flash = { type: "error", text: handleApiError(error) };
-  }
-  render();
+  await saves.enqueue(async () => {
+    try {
+      await confirmImport(importPreview.import_token);
+      importPreview = null;
+      state = await loadState();
+      canSave = true;
+      saves.markEdit();
+      forgetBrowserBackup();
+      revokePhotoUrls();
+      await hydratePhotos();
+      flash = { type: "ok", text: "Import confirmed. The campaign on the server has been replaced." };
+    } catch (error) {
+      flash = { type: "error", text: handleApiError(error) };
+    }
+    render();
+  });
 }
 
 async function importBrowserBackup() {
@@ -696,9 +709,19 @@ async function importBrowserBackup() {
   render();
 }
 
-function dismissBrowserBackup() {
+function forgetBrowserBackup() {
   browserBackup = null;
+  clearBrowserBackup();
+}
+
+function dismissBrowserBackup() {
+  forgetBrowserBackup();
   render();
+}
+
+function revokePhotoUrls() {
+  for (const url of photoUrls.values()) URL.revokeObjectURL(url);
+  photoUrls.clear();
 }
 
 async function onReset() {
@@ -706,26 +729,29 @@ async function onReset() {
     "Erase the campaign saved on the server? Export a backup first if you still want it.",
   );
   if (!confirmed) return;
-  const previous = state;
-  state = emptyState();
-  try {
-    state = await saveState(state);
-    for (const url of photoUrls.values()) URL.revokeObjectURL(url);
-    photoUrls.clear();
-    flash = { type: "ok", text: "The campaign on the server has been reset." };
-  } catch (error) {
-    state = previous;
-    flash = { type: "error", text: "Reset failed. The campaign on screen was left as it was. " + handleApiError(error) };
-  }
-  openDetails = new Set();
-  render();
+  await saves.enqueue(async () => {
+    const previous = state;
+    const started = saves.markEdit();
+    state = emptyState();
+    try {
+      const saved = await saveState(cloneState(state));
+      if (shouldApplySave(started, saves.current())) state = saved;
+      revokePhotoUrls();
+      openDetails = new Set();
+      flash = { type: "ok", text: "The campaign on the server has been reset." };
+    } catch (error) {
+      if (shouldApplySave(started, saves.current())) state = previous;
+      flash = { type: "error", text: "Reset failed. The campaign on screen was left as it was. " + handleApiError(error) };
+    }
+    render();
+  });
 }
 
 function renderNames() {
   const settings = state.settings ?? defaultSettings();
   return el("details", { class: "fold", id: "report-names", open: openDetails.has("report-names") ? "open" : null }, [
     el("summary", {}, ["Battle report names"]),
-    el("p", { class: "fine" }, ["Reports name the legions only, unless you turn this on. The names stay in this browser and are left off the report while this is off."]),
+    el("p", { class: "fine" }, ["Reports name the legions only, unless you turn this on. The names are saved with the campaign and are left off the report while this is off."]),
     check("show-names", "Show player names on battle reports", settings.showPlayerNames, () => {
       commit(setReportSettings(state, { showPlayerNames: !settings.showPlayerNames }));
     }),
@@ -996,64 +1022,90 @@ function takeFiles(gameId, event) {
 
 async function addGamePhotos(gameId, files) {
   if (!files.length) return;
+  if (!canSave) {
+    flash = { type: "error", text: "Photographs cannot be added until the campaign has loaded from the server." };
+    render();
+    return;
+  }
   const problems = [];
-  let next = state;
   for (const file of files) {
     if (!file.type.startsWith("image/")) {
       problems.push(`${file.name || "A file"} is not an image.`);
       continue;
     }
+    const listed = state.games?.[String(gameId)]?.photos?.length ?? 0;
+    if (listed >= MAX_PHOTOS) {
+      problems.push(`A game can hold ${MAX_PHOTOS} photographs.`);
+      break;
+    }
+    let uploadedId = null;
     try {
       const prepared = await preparePhoto(file);
       const saved = await uploadPhoto(prepared.bytes, prepared.type);
-      const result = addPhoto(next, gameId, { id: saved.id, caption: "", include: true });
+      uploadedId = saved.id;
+      const result = addPhoto(state, gameId, { id: saved.id, caption: "", include: true });
       if (!result.ok) {
         problems.push(result.error);
+        try {
+          await deletePhotoFile(saved.id);
+        } catch (error) {
+          if (!error || error.status !== 404) problems.push(handleApiError(error));
+        }
         break;
       }
-      next = result.state;
+      state = result.state;
+      saves.markEdit();
       photoUrls.set(saved.id, URL.createObjectURL(new Blob([prepared.bytes], { type: prepared.type })));
+      uploadedId = null;
     } catch (error) {
+      if (uploadedId) {
+        try {
+          await deletePhotoFile(uploadedId);
+        } catch (cleanupError) {
+          if (!cleanupError || cleanupError.status !== 404) problems.push(handleApiError(cleanupError));
+        }
+      }
       problems.push(handleApiError(error) || "A picture could not be saved.");
     }
   }
-  state = next;
   if (canSave) {
-    try {
-      state = await saveState(state);
-    } catch (error) {
-      problems.push("The pictures were uploaded, but the campaign record was not saved. " + handleApiError(error));
-    }
+    await saves.enqueue(() => persistState());
   }
-  flash = problems.length
-    ? { type: "error", text: problems.join(" ") }
-    : { type: "ok", text: files.length === 1 ? "Photograph added." : "Photographs added." };
+  if (problems.length) flash = { type: "error", text: problems.join(" ") };
   render();
 }
 
 async function removeGamePhoto(gameId, id) {
-  const result = deletePhoto(state, gameId, id);
-  if (!result.ok) {
-    flash = { type: "error", text: result.error };
-    render();
-    return;
-  }
-  state = result.state;
-  try {
-    if (canSave) state = await saveState(state);
-    const url = photoUrls.get(id);
-    if (url) URL.revokeObjectURL(url);
-    photoUrls.delete(id);
-    try {
-      await deletePhotoFile(id);
-    } catch (error) {
-      if (!error || error.status !== 404) throw error;
+  await saves.enqueue(async () => {
+    const result = deletePhoto(state, gameId, id);
+    if (!result.ok) {
+      flash = { type: "error", text: result.error };
+      render();
+      return;
     }
-    flash = { type: "ok", text: "Photograph deleted." };
-  } catch (error) {
-    flash = { type: "error", text: "The photograph is still listed. " + handleApiError(error) };
-  }
-  render();
+    const previous = state;
+    const started = saves.markEdit();
+    state = result.state;
+    try {
+      if (canSave) {
+        const saved = await saveState(cloneState(state));
+        if (shouldApplySave(started, saves.current())) state = saved;
+      }
+      const url = photoUrls.get(id);
+      if (url) URL.revokeObjectURL(url);
+      photoUrls.delete(id);
+      try {
+        await deletePhotoFile(id);
+      } catch (error) {
+        if (!error || error.status !== 404) throw error;
+      }
+      flash = { type: "ok", text: "Photograph deleted." };
+    } catch (error) {
+      if (shouldApplySave(started, saves.current())) state = previous;
+      flash = { type: "error", text: "The photograph is still listed. " + handleApiError(error) };
+    }
+    render();
+  });
 }
 
 async function hydratePhotos() {
@@ -1062,18 +1114,14 @@ async function hydratePhotos() {
     try {
       const blob = await loadPhoto(id);
       photoUrls.set(id, URL.createObjectURL(blob));
-    } catch {
+    } catch (error) {
+      if (error && (error.status === 401 || error.status === 403)) {
+        handleApiError(error);
+        throw error;
+      }
       /* missing photographs stay listed without a picture */
     }
   }
-}
-
-async function noteStorage() {}
-
-function formatBytes(value) {
-  if (value < 1024) return `${value} B`;
-  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
-  return `${(value / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function downloadBlob(blob, name) {
@@ -1117,12 +1165,6 @@ function el(tag, attrs = {}, children = []) {
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && reportGame) closeReport();
 });
-
-bootPhotos();
-
-async function bootPhotos() {
-  await hydratePhotos();
-}
 
 document.addEventListener("toggle", (event) => {
   if (rendering) return;

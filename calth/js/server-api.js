@@ -116,3 +116,11 @@ export function readBrowserBackup() {
     return null;
   }
 }
+
+export function clearBrowserBackup() {
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    /* the banner can still be dismissed for this page view */
+  }
+}

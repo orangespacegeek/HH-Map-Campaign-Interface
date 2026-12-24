@@ -1,10 +1,5 @@
-/**
- * Pure campaign rules for the Battle of Calth tracker.
- * Approach notes: https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/main/docs/calth-frontend.md
- * No DOM and no storage. STATE_VERSION is 5. Older files are migrated
- * inside importState before validation. A later shape should bump the
- * version and migrate older files forward there, rather than guessing.
- */
+// Pure campaign rules for the Battle of Calth tracker.
+// Approach notes: https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/main/docs/calth-frontend.md
 
 import { SIDES, gameById } from "../data/campaign.js";
 import { appendPhoto, movePhoto, parsePhotoList, removePhoto, updatePhoto } from "./photos.js";

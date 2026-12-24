@@ -1,8 +1,5 @@
-/**
- * Post-battle report text. No DOM. Highlights are escaped for HTML and
- * mention syntax is neutralised for chat. Player names are omitted unless
- * the campaign setting is on.
- */
+// Post-battle report text for the Calth tracker.
+// Approach notes: https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/main/docs/calth-frontend.md
 
 import { GAMES, SIDES } from "../data/campaign.js";
 import { photographLines } from "./photos.js";

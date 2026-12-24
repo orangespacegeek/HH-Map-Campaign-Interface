@@ -1,7 +1,5 @@
-/**
- * Draws the battle-report card onto a canvas. Photographs already chosen
- * for the report can be painted on. There is no generated art.
- */
+// Draws the battle-report card onto a canvas.
+// Approach notes: https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/main/docs/calth-frontend.md
 
 const PAPER = "#f3ead7";
 const INK = "#1c140f";

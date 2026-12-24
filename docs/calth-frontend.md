@@ -12,10 +12,14 @@ A signed-out visitor is redirected to `/login.html?next=/calth`. After a campaig
 
 ## Saving
 
-The page loads `GET /api/calth/state` and writes edits with `PUT /api/calth/state`. Photograph bytes go to `POST /api/calth/photos`, and the page reads them from `GET /api/calth/photos/:id`. A failed save leaves the edit on screen and shows the server message. 401 returns to login. 403 opens the not-authorized page. 409 shows `missing_photos` when the server sends that list.
+The page loads `GET /api/calth/state` and writes edits with `PUT /api/calth/state`. Saves are queued. Each save sends a cloned snapshot, and the response replaces the on-screen campaign only when no newer edit happened while that save was in flight. Photograph bytes go to `POST /api/calth/photos` only after the page has loaded and the game is under the 24-photo limit. If the new photograph cannot be added to the campaign, the uploaded file is deleted. The page reads photographs from `GET /api/calth/photos/:id`. A failed save leaves the edit on screen and shows the server message. A failed photograph delete restores the previous on-screen campaign. 401 returns to login. 403 opens `/calth/denied.html`. 409 shows `missing_photos` when the server sends that list.
+
+`/calth` accepts GET and HEAD. Other methods return 405. A malformed percent-encoded path returns 400.
 
 ## Import and export
 
 Export uses `GET /api/calth/export`. Import accepts a JSON or zip file, calls `POST /api/calth/import?preview=1`, shows the preview including `missing_photos`, and writes only after `POST /api/calth/import` with `{ confirm: "IMPORT", import_token }`.
 
-If this origin still has the old key `calth-campaign.v1` in `localStorage`, the page offers a one-time import of that JSON. The old tracker ran on a different site, so that key is usually absent here. In that case, export JSON or zip from the old app and import the file on `/calth`. JSON does not include photograph files. Use a zip when the pictures must come across.
+If this origin still has the old key `calth-campaign.v1` in `localStorage`, the page offers a one-time import of that JSON. A successful import, or dismissing the banner, removes that key so the offer does not return. After an import the page drops the previous photograph URLs and loads the new ones. The old tracker ran on a different site, so that key is usually absent here. In that case, export JSON or zip from the old app and import the file on `/calth`. JSON does not include photograph files. Use a zip when the pictures must come across.
+
+Photographs are re-encoded in the browser so EXIF, including GPS, is dropped. Orientation 7 is applied with a vertical flip. If the browser has already oriented the decoded picture, the page does not rotate it again. The tracker uses the local upright EB Garamond faces, including weight 500, for body text and the report card.

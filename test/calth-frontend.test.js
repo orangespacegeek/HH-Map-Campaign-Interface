@@ -171,13 +171,45 @@ test("the Calth page source keeps noindex and talks to the server API", () => {
   assert.match(api, /missing_photos/);
   assert.match(app, /calth-campaign\.v1|readBrowserBackup/);
   assert.equal(html.includes("fonts.googleapis.com"), false);
-    const sunsetPages = fs.readdirSync(ROOT).filter((name) => name.endsWith(".html"));
-    for (const name of sunsetPages) {
-      const page = fs.readFileSync(path.join(ROOT, name), "utf8");
-      if (name === "login.html") {
-        assert.match(page, /next === "\/calth"/);
-        continue;
-      }
-      assert.equal(page.includes("/calth"), false, name);
+  assert.match(app, /\/calth\/denied\.html/);
+  assert.match(app, /shouldApplySave/);
+  assert.match(app, /cloneState/);
+  const fonts = fs.readFileSync(path.join(ROOT, "css", "journal-fonts.css"), "utf8");
+  assert.match(fonts, /font-style: normal;\s*font-weight: 500;/);
+  assert.match(fonts, /eb-garamond-latin\.woff2/);
+  const sunsetPages = fs.readdirSync(ROOT).filter((name) => name.endsWith(".html"));
+  for (const name of sunsetPages) {
+    const page = fs.readFileSync(path.join(ROOT, name), "utf8");
+    if (name === "login.html") {
+      assert.match(page, /next === "\/calth"/);
+      continue;
     }
+    assert.equal(page.includes("/calth"), false, name);
+  }
+});
+
+test("Calth pages reject writes and malformed paths", async () => {
+  const ctx = startServer();
+  try {
+    await ctx.ready;
+    const admin = await adminToken(ctx);
+    const post = await fetch(ctx.base + "/calth", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + admin },
+      redirect: "manual"
+    });
+    assert.equal(post.status, 405);
+    assert.equal(post.headers.get("allow"), "GET, HEAD");
+
+    const denied = await fetch(ctx.base + "/calth/denied.html", {
+      headers: { Authorization: "Bearer " + admin }
+    });
+    assert.equal(denied.status, 200);
+    assert.match(await denied.text(), /Not authorized/);
+
+    const bad = await fetch(ctx.base + "/calth/%E0%A4%A", { redirect: "manual" });
+    assert.equal(bad.status, 400);
+  } finally {
+    await ctx.stop();
+  }
 });

@@ -141,11 +141,10 @@ function reminderPosts(posts, hours) {
 
 function startServer(options = {}) {
   const dataDir = options.dataDir || fs.mkdtempSync(path.join(os.tmpdir(), "hh-discord-"));
-  const port = 33000 + Math.floor(Math.random() * 20000);
   const env = {
     ...process.env,
     HOST: "127.0.0.1",
-    PORT: String(port),
+    PORT: "0",
     DATA_DIR: dataDir,
     CAMPAIGN_ADMIN_PASSWORD: ADMIN_PW,
     CAMPAIGN_ADMIN_FORCE_PASSWORD: "1",
@@ -192,10 +191,14 @@ function startServer(options = {}) {
       reject(new Error("server exited " + code + "\n" + log));
     });
   });
-  return {
-    base: "http://127.0.0.1:" + port,
+  const ctx = {
+    base: "",
     dataDir,
-    ready,
+    ready: ready.then(() => {
+      const match = /http:\/\/127\.0\.0\.1:(\d+)/.exec(log);
+      if (!match) throw new Error("server did not report a port\n" + log);
+      ctx.base = "http://127.0.0.1:" + match[1];
+    }),
     log() {
       return log;
     },
@@ -211,6 +214,7 @@ function startServer(options = {}) {
       });
     }
   };
+  return ctx;
 }
 
 async function api(ctx, token, method, pathname, body) {

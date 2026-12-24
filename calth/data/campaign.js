@@ -1,8 +1,5 @@
-/**
- * Battle of Calth campaign content, summarised from the campaign document.
- * Rules text is a short paraphrase for the tracker, not a reproduction of
- * the mission packs.
- */
+// Battle of Calth campaign content for the tracker.
+// Approach notes: https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/main/docs/calth-frontend.md
 
 export const CAMPAIGN = {
   title: "Battle of Calth",
