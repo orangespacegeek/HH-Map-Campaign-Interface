@@ -48,7 +48,7 @@ const RETIRED_FIELDS = [
   "depletedWb"
 ];
 const IMPORT_TOKEN_MS = 15 * 60 * 1000;
-const ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000;
+const ORPHAN_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
 const pendingImports = new Map();
 
 const PHOTO_MAX_DEFAULT = 5 * 1024 * 1024;
@@ -922,6 +922,20 @@ function createCalthApi(deps) {
     return allPhotoIds(state).filter((id) => !findPhoto(id));
   }
 
+  function newMissingReferencedPhotos(nextState, previousState) {
+    const previousIds = new Set(previousState ? allPhotoIds(previousState) : []);
+    return missingReferencedPhotos(nextState).filter((id) => !previousIds.has(id));
+  }
+
+  function dropPhotoReference(state, id) {
+    const next = JSON.parse(JSON.stringify(state));
+    for (let gameId = 1; gameId <= GAME_COUNT; gameId += 1) {
+      const game = next.games[String(gameId)];
+      game.photos = game.photos.filter((photo) => photo.id !== id);
+    }
+    return next;
+  }
+
   function readPreviousStateForCleanup() {
     try {
       return readStoredState().state;
@@ -1069,7 +1083,8 @@ function createCalthApi(deps) {
       games: GAME_COUNT,
       played,
       photos,
-      photo_files: payload.photos ? payload.photos.length : 0
+      photo_files: payload.photos ? payload.photos.length : 0,
+      missing_photos: payload.kind === "json" ? missingReferencedPhotos(payload.state) : []
     };
   }
 
@@ -1194,14 +1209,14 @@ function createCalthApi(deps) {
       }
       const checked = importStateObject(body);
       if (!checked.ok) return send(res, 400, { error: checked.errors[0] });
-      const missing = missingReferencedPhotos(checked.state);
+      const previous = readPreviousStateForCleanup();
+      const missing = newMissingReferencedPhotos(checked.state, previous);
       if (missing.length) {
         return send(res, 409, {
           error: "Campaign state references photograph files that are not on the server.",
           missing_photos: missing
         });
       }
-      const previous = readPreviousStateForCleanup();
       writeState(checked.state);
       cleanupOrphanPhotos(checked.state, previous);
       return send(res, 200, checked.state);
@@ -1241,11 +1256,17 @@ function createCalthApi(deps) {
         });
       }
       if (method === "DELETE") {
-        let referenced;
+        let stored;
         try {
-          referenced = photoReferenced(id);
+          stored = readStoredState();
         } catch (_) {
           return send(res, 500, { error: "Calth state could not be read" });
+        }
+        const referenced = allPhotoIds(stored.state).includes(id);
+        const file = findPhoto(id);
+        if (referenced && !file) {
+          writeState(dropPhotoReference(stored.state, id));
+          return send(res, 200, { ok: true, deleted: id, cleared_reference: true });
         }
         if (referenced) {
           return send(res, 409, { error: "Remove this photograph from the campaign before deleting the file." });

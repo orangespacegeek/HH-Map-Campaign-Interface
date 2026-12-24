@@ -628,7 +628,13 @@ test("orphan photos count toward quota and are removed after state no longer ref
 
     assert.equal((await api(ctx, admin, "PUT", "/api/calth/state", emptyState())).status, 200);
     assert.equal(photoFiles(ctx.dataDir).length, 2);
-    const old = new Date(Date.now() - 25 * 60 * 60 * 1000);
+    const dayOld = new Date(Date.now() - 25 * 60 * 60 * 1000);
+    for (const name of photoFiles(ctx.dataDir)) {
+      fs.utimesSync(path.join(ctx.dataDir, "calth", "photos", name), dayOld, dayOld);
+    }
+    assert.equal((await api(ctx, admin, "PUT", "/api/calth/state", emptyState())).status, 200);
+    assert.equal(photoFiles(ctx.dataDir).length, 2);
+    const old = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
     for (const name of photoFiles(ctx.dataDir)) {
       fs.utimesSync(path.join(ctx.dataDir, "calth", "photos", name), old, old);
     }
@@ -646,6 +652,9 @@ test("orphan photos count toward quota and are removed after state no longer ref
     assert.equal(photoFiles(ctx.dataDir).some((name) => name.startsWith(kept.json.id + ".")), true);
     assert.equal(photoFiles(ctx.dataDir).some((name) => name.startsWith(orphan.json.id + ".")), true);
     const orphanName = photoFiles(ctx.dataDir).find((name) => name.startsWith(orphan.json.id + "."));
+    fs.utimesSync(path.join(ctx.dataDir, "calth", "photos", orphanName), dayOld, dayOld);
+    assert.equal((await api(ctx, admin, "PUT", "/api/calth/state", withPhoto)).status, 200);
+    assert.equal(photoFiles(ctx.dataDir).some((name) => name.startsWith(orphan.json.id + ".")), true);
     fs.utimesSync(path.join(ctx.dataDir, "calth", "photos", orphanName), old, old);
     assert.equal((await api(ctx, admin, "PUT", "/api/calth/state", withPhoto)).status, 200);
     assert.equal(photoFiles(ctx.dataDir).some((name) => name.startsWith(orphan.json.id + ".")), false);
@@ -798,6 +807,58 @@ test("DELETE does not remove a photograph when Calth state cannot be read", asyn
     const deleted = await api(ctx, admin, "DELETE", uploaded.json.url);
     assert.equal(deleted.status, 500, deleted.text);
     assert.equal(photoFiles(ctx.dataDir).some((name) => name.startsWith(uploaded.json.id + ".")), true);
+  } finally {
+    await ctx.stop();
+  }
+});
+
+test("JSON import with missing photos does not lock later saves or deletes", async () => {
+  const ctx = startServer();
+  try {
+    await ctx.ready;
+    const admin = await adminToken(ctx);
+    const imported = sampleState();
+    imported.games["1"].photos = [
+      { id: "devicephoto1", caption: "One", include: true },
+      { id: "devicephoto2", caption: "Two", include: true }
+    ];
+    const preview = await api(ctx, admin, "POST", "/api/calth/import?preview=1", imported);
+    assert.equal(preview.status, 200, preview.text);
+    assert.deepEqual(preview.json.preview.missing_photos, ["devicephoto1", "devicephoto2"]);
+    const confirmed = await api(ctx, admin, "POST", "/api/calth/import", {
+      confirm: "IMPORT",
+      import_token: preview.json.import_token
+    });
+    assert.equal(confirmed.status, 200, confirmed.text);
+
+    const resave = await api(ctx, admin, "PUT", "/api/calth/state", imported);
+    assert.equal(resave.status, 200, resave.text);
+    imported.games["1"].notes = "edited after json import";
+    const edited = await api(ctx, admin, "PUT", "/api/calth/state", imported);
+    assert.equal(edited.status, 200, edited.text);
+    assert.equal(edited.json.games["1"].notes, "edited after json import");
+
+    const blockedExport = await api(ctx, admin, "GET", "/api/calth/export");
+    assert.equal(blockedExport.status, 409, blockedExport.text);
+    assert.deepEqual(blockedExport.json.missing_photos, ["devicephoto1", "devicephoto2"]);
+
+    const introduced = JSON.parse(JSON.stringify(imported));
+    introduced.games["2"].photos = [{ id: "brandnewmissing", caption: "New", include: true }];
+    const rejected = await api(ctx, admin, "PUT", "/api/calth/state", introduced);
+    assert.equal(rejected.status, 409, rejected.text);
+    assert.deepEqual(rejected.json.missing_photos, ["brandnewmissing"]);
+
+    const cleared = await api(ctx, admin, "DELETE", "/api/calth/photos/devicephoto1");
+    assert.equal(cleared.status, 200, cleared.text);
+    assert.equal(cleared.json.cleared_reference, true);
+    const afterClear = (await api(ctx, admin, "GET", "/api/calth/state")).json;
+    assert.equal(afterClear.games["1"].photos.some((photo) => photo.id === "devicephoto1"), false);
+    assert.equal(afterClear.games["1"].photos.some((photo) => photo.id === "devicephoto2"), true);
+
+    const stillBlocked = await api(ctx, admin, "DELETE", "/api/calth/photos/devicephoto2");
+    assert.equal(stillBlocked.status, 200, stillBlocked.text);
+    const exportAfter = await api(ctx, admin, "GET", "/api/calth/export");
+    assert.equal(exportAfter.status, 200, exportAfter.text);
   } finally {
     await ctx.stop();
   }
