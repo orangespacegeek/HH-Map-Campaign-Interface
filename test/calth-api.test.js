@@ -452,8 +452,10 @@ test("Calth data stays off public routes, Sunset pages, and Sunset backup JSON",
     assert.equal(anonPhoto.status, 401);
     const anonStateFile = await api(ctx, null, "GET", "/data/calth/state.json");
     assert.equal(anonStateFile.status, 404);
-    const anonCalthPage = await api(ctx, null, "GET", "/calth");
-    assert.equal(anonCalthPage.status, 404);
+    const anonCalthPage = await fetch(ctx.base + "/calth", { redirect: "manual" });
+    assert.equal(anonCalthPage.status, 302);
+    assert.equal(anonCalthPage.headers.get("location"), "/login.html?next=/calth");
+    assert.equal((await anonCalthPage.text()).includes(SECRET_NOTE), false);
 
     const backup = await api(ctx, admin, "GET", "/api/admin/backup");
     assert.equal(backup.status, 200);

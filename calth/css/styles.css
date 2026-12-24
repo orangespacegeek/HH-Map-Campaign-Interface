@@ -1,0 +1,550 @@
+/* Calth tracker styles. Approach notes: https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/main/docs/calth-frontend.md */
+
+:root {
+  --bg: #140e0a;
+  --bg-raised: #22180f;
+  --bg-inset: #1a120c;
+  --gold: #cca55c;
+  --gold-dim: #8d7040;
+  --red: #c43426;
+  --red-soft: #e2624e;
+  --bone: #c8ba9c;
+  --ivory: #ece0c4;
+  --um: #1e4b8f;
+  --um-ink: #d7e6fb;
+  --wb: #7a1c28;
+  --wb-ink: #f6d2cb;
+  --line: rgba(204, 165, 92, 0.45);
+  --ok: #c5d4a4;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+html { scroll-behavior: smooth; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background:
+    radial-gradient(ellipse at top, rgba(204, 165, 92, 0.09), transparent 46%),
+    linear-gradient(180deg, #1c140f 0%, var(--bg) 28%, #100c09 100%);
+  color: var(--ivory);
+  font-family: "EB Garamond", Georgia, "Times New Roman", serif;
+  font-size: 1.125rem;
+  line-height: 1.45;
+}
+
+.wrap {
+  width: min(68rem, calc(100% - 1.5rem));
+  margin-inline: auto;
+}
+
+button, input, select, textarea { font: inherit; color: inherit; }
+
+button, .btn {
+  min-height: 44px;
+  padding: 0.45rem 0.9rem;
+  border: 1px solid var(--gold);
+  background: transparent;
+  color: var(--ivory);
+  font-family: Cinzel, Georgia, serif;
+  font-size: 0.78rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+button:hover, .btn:hover { background: rgba(204, 165, 92, 0.12); }
+
+button.danger { border-color: var(--red-soft); color: var(--red-soft); }
+button:disabled { opacity: 0.4; }
+
+button.small {
+  min-height: 40px;
+  padding: 0.3rem 0.65rem;
+  font-size: 0.68rem;
+}
+
+input, select, textarea {
+  width: 100%;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--gold-dim);
+  border-radius: 0;
+  background: var(--bg-inset);
+  color: var(--ivory);
+}
+
+textarea { min-height: 6.5rem; resize: vertical; }
+
+input:focus-visible, select:focus-visible, textarea:focus-visible, button:focus-visible, a:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+a { color: var(--gold); }
+a:hover { color: var(--ivory); }
+
+.masthead { padding: 1.6rem 0 0.4rem; text-align: center; }
+
+.kicker, .label, .section-label {
+  font-family: Cinzel, Georgia, serif;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--gold);
+  font-size: 0.72rem;
+}
+
+h1, h2, h3, .score-num, .fate-outcome, .roman {
+  font-family: Cinzel, Georgia, serif;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+}
+
+h1 {
+  margin: 0.35rem 0 0.2rem;
+  font-size: clamp(2rem, 8vw, 3.4rem);
+  font-weight: 700;
+  color: var(--ivory);
+  line-height: 1.05;
+}
+
+.deck {
+  margin: 0.4rem auto 0;
+  max-width: 38rem;
+  color: var(--bone);
+}
+
+.ornament {
+  width: min(16rem, 70%);
+  height: 1px;
+  margin: 1rem auto;
+  border: 0;
+  background: linear-gradient(90deg, transparent, var(--gold), transparent);
+}
+
+.scoreboard {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  gap: 0.5rem;
+  align-items: stretch;
+  margin: 0.5rem 0 1rem;
+  text-align: center;
+}
+
+.side-card {
+  padding: 0.75rem 0.4rem;
+  background: var(--bg-raised);
+  border: 1px solid var(--line);
+}
+
+.side-card.um { border-top: 4px solid var(--um); }
+.side-card.wb { border-top: 4px solid var(--red); }
+
+.score-num {
+  display: block;
+  font-size: clamp(2rem, 8vw, 3rem);
+  line-height: 1;
+  margin-top: 0.25rem;
+}
+
+.side-card.um .score-num { color: var(--um-ink); }
+.side-card.wb .score-num { color: var(--red-soft); }
+
+.versus {
+  align-self: center;
+  font-family: Cinzel, Georgia, serif;
+  color: var(--gold);
+  font-size: 0.85rem;
+}
+
+.fate {
+  margin: 0 0 1rem;
+  padding: 0.95rem 1rem 1.05rem;
+  text-align: center;
+  background:
+    linear-gradient(180deg, rgba(204, 165, 92, 0.08), transparent 42%),
+    var(--bg-raised);
+  border: 1px solid var(--gold);
+  box-shadow: inset 0 0 0 4px var(--bg-raised), inset 0 0 0 5px rgba(204, 165, 92, 0.55);
+}
+
+.fate-outcome {
+  margin: 0.35rem 0 0.2rem;
+  font-size: clamp(1.25rem, 4vw, 1.7rem);
+  line-height: 1.25;
+  color: var(--ivory);
+}
+
+.fate p { margin: 0.25rem 0; }
+.muted { color: var(--bone); }
+.fine { color: var(--bone); font-size: 0.98rem; }
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  justify-content: center;
+  margin: 0.25rem 0 1rem;
+}
+
+.flash {
+  margin: 0 0 1rem;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--gold-dim);
+  background: var(--bg-inset);
+}
+
+.flash.error { border-color: var(--red); color: #f0c2ba; }
+.flash.warn { border-color: var(--red-soft); }
+.flash.ok { border-color: var(--ok); color: var(--ok); }
+
+.panel {
+  margin: 0 0 1rem;
+  padding: 0.9rem 1rem;
+  background: rgba(34, 24, 15, 0.88);
+  border: 1px solid var(--line);
+}
+
+.panel h2, .record h3, .game-body h3 {
+  margin: 0 0 0.55rem;
+  font-size: 1.05rem;
+  color: var(--gold);
+}
+
+.ledger { list-style: none; margin: 0; padding: 0; }
+
+.ledger li { border-top: 1px solid rgba(204, 165, 92, 0.18); }
+.ledger li:first-child { border-top: 0; }
+
+.ledger a {
+  display: grid;
+  grid-template-columns: 2.2rem 1fr;
+  gap: 0.15rem 0.6rem;
+  padding: 0.55rem 0;
+  color: inherit;
+  text-decoration: none;
+}
+
+.ledger a:hover .ledger-name { color: var(--gold); }
+
+.ledger-roman {
+  grid-row: span 2;
+  align-self: center;
+  font-family: Cinzel, Georgia, serif;
+  color: var(--gold);
+}
+
+.ledger-name { color: var(--ivory); }
+.ledger-score { color: var(--bone); font-size: 0.98rem; }
+
+.rules-list { margin: 0.4rem 0 0; padding-left: 1.2rem; }
+.rules-list li { margin: 0.35rem 0; }
+.rules-list strong { color: var(--gold); font-weight: 600; }
+
+details.game, details.fold {
+  margin: 0 0 0.75rem;
+  background: rgba(34, 24, 15, 0.92);
+  border: 1px solid var(--line);
+}
+
+details.fold { padding: 0.2rem 0.9rem 0.7rem; }
+
+summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+summary::-webkit-details-marker { display: none; }
+
+.game > summary {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.15rem 0.75rem;
+  padding: 0.85rem 1.8rem 0.85rem 0.95rem;
+}
+
+.roman {
+  grid-row: span 4;
+  align-self: center;
+  min-width: 2.4rem;
+  color: var(--gold);
+  font-size: 1.35rem;
+}
+
+.game-name { font-family: Cinzel, Georgia, serif; font-size: 1.15rem; color: var(--ivory); }
+.game-meta, .running { color: var(--bone); }
+
+.chips { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.2rem; }
+
+.chip {
+  display: inline-block;
+  padding: 0.12rem 0.45rem;
+  border: 1px solid var(--line);
+  font-family: Cinzel, Georgia, serif;
+  font-size: 0.68rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--bone);
+}
+
+.chip.um { background: var(--um); border-color: var(--um); color: var(--um-ink); }
+.chip.wb { background: var(--wb); border-color: var(--red); color: var(--wb-ink); }
+.chip.draw { border-color: var(--gold); color: var(--gold); }
+.chip.zm { border-color: var(--red-soft); color: var(--red-soft); }
+
+.chevron {
+  position: absolute;
+  right: 0.75rem;
+  top: 0.95rem;
+  color: var(--gold);
+  font-family: Cinzel, Georgia, serif;
+}
+
+fieldset {
+  min-width: 0;
+  margin: 0.55rem 0;
+  padding: 0;
+  border: 0;
+}
+
+legend { padding: 0; }
+
+strong { font-weight: 600; }
+
+details[open] > summary .chevron { transform: rotate(90deg); }
+
+.game-body { padding: 0 0.95rem 1rem; }
+.moment { margin-top: 0; color: var(--bone); font-style: italic; }
+
+.facts {
+  display: grid;
+  gap: 0.6rem;
+  margin: 0.8rem 0;
+}
+
+.fact {
+  padding: 0.65rem 0.75rem;
+  background: var(--bg-inset);
+  border-left: 3px solid var(--gold);
+}
+
+.fact dt { font-family: Cinzel, Georgia, serif; font-size: 0.68rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--gold); }
+.fact dd { margin: 0.2rem 0 0; }
+.fact .fine { display: block; margin-top: 0.25rem; }
+
+.game-body ul { margin: 0.2rem 0 0.9rem; padding-left: 1.15rem; }
+.game-body li { margin: 0.28rem 0; }
+.game-body li::marker { color: var(--gold); }
+
+.units { margin: 0.2rem 0 1rem; }
+.units summary { padding: 0.65rem 0.2rem; color: var(--gold); font-family: Cinzel, Georgia, serif; }
+
+.record {
+  padding: 0.85rem 0.75rem;
+  background: rgba(16, 12, 9, 0.45);
+  border: 1px solid rgba(204, 165, 92, 0.28);
+}
+
+.record h3 { margin-top: 0.2rem; }
+
+.grid-2, .vp-row, .list-row {
+  display: grid;
+  gap: 0.7rem;
+}
+
+.span-2 { grid-column: 1 / -1; }
+
+label.field { display: block; }
+label.field span, .check span { display: block; margin-bottom: 0.25rem; color: var(--bone); }
+
+.check {
+  display: flex;
+  gap: 0.55rem;
+  align-items: flex-start;
+  margin: 0.45rem 0;
+}
+
+.check input { width: 1.15rem; height: 1.15rem; margin-top: 0.2rem; accent-color: var(--gold); }
+
+.casualty {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.35rem 0.6rem;
+  align-items: center;
+  padding: 0.45rem 0;
+  border-top: 1px solid rgba(204, 165, 92, 0.16);
+}
+
+.add-row { margin: 0; }
+.add-row { display: grid; grid-template-columns: 1fr auto; gap: 0.45rem; align-items: center; }
+.outcome { grid-column: 1 / -1; margin: 0; }
+
+.list-link { margin: 0.35rem 0 0; overflow-wrap: anywhere; }
+
+.cap-line { margin: 0.3rem 0; }
+
+.footer {
+  padding: 0.5rem 0 2rem;
+  color: var(--bone);
+  text-align: center;
+}
+
+.noscript {
+  width: min(40rem, calc(100% - 2rem));
+  margin: 1rem auto;
+  color: var(--ivory);
+}
+
+@media (min-width: 720px) {
+  .facts, .grid-2, .vp-row { grid-template-columns: 1fr 1fr; }
+  .ledger a { grid-template-columns: 3rem 1fr auto; align-items: center; }
+  .ledger-roman { grid-row: auto; }
+  .ledger-score { text-align: right; }
+  .game > summary { align-items: center; }
+  .roman { grid-row: span 3; }
+  .chips { grid-column: 2; }
+}
+
+.report-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  overflow: auto;
+  padding: 0.75rem 0.75rem 2rem;
+  background: rgba(10, 7, 5, 0.88);
+}
+
+.report-sheet { width: min(42rem, 100%); margin: 0 auto; }
+
+.report-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin: 0.35rem 0 0.8rem;
+}
+
+.report-card {
+  background:
+    linear-gradient(180deg, rgba(122, 26, 26, 0.07), transparent 9rem),
+    #f3ead7;
+  color: #1c140f;
+  padding: 1.35rem 1.15rem 1.6rem;
+  border: 2px solid #1c140f;
+  box-shadow: 0 0 0 6px #f3ead7, 0 0 0 8px #7a1a1a;
+}
+
+.report-kicker, .report-card h2, .report-label {
+  font-family: Cinzel, Georgia, serif;
+  color: #7a1a1a;
+}
+
+.report-kicker {
+  margin: 0;
+  text-align: center;
+  text-transform: uppercase;
+  letter-spacing: 0.22em;
+  font-size: 0.75rem;
+}
+
+.report-series {
+  margin: 0.35rem 0 0.8rem;
+  text-align: center;
+  color: #1c140f;
+}
+
+.report-card h2 {
+  margin: 0 0 0.8rem;
+  text-align: center;
+  font-size: clamp(1.35rem, 4vw, 1.85rem);
+  line-height: 1.25;
+  font-weight: 700;
+}
+
+.report-rule {
+  height: 0;
+  margin: 0 0 0.4rem;
+  border-top: 1px solid #1c140f;
+  border-bottom: 1px solid #7a1a1a;
+}
+
+.report-label {
+  margin: 0.95rem 0 0.15rem;
+  font-size: 0.72rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  font-weight: 700;
+}
+
+.report-copy {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: #1c140f;
+}
+
+.report-card a { color: #1e4b8f; }
+
+.copy-fallback textarea { min-height: 10rem; }
+
+.storage-note { text-align: center; margin: 0.2rem 0 0.6rem; }
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.gallery { margin: 0.6rem 0 1rem; }
+.photo-card {
+  margin: 0.7rem 0;
+  padding: 0.7rem;
+  border: 1px solid var(--line);
+  background: rgba(16, 12, 9, 0.35);
+}
+.photo-card img {
+  display: block;
+  width: 100%;
+  max-height: 220px;
+  object-fit: cover;
+  background: #1a120c;
+}
+
+.report-photos {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.6rem;
+  margin-top: 0.4rem;
+}
+.report-photos figure { margin: 0; }
+.report-photos img { width: 100%; max-height: 220px; object-fit: cover; }
+.report-photos figcaption { color: #1c140f; font-size: 0.98rem; }
+
+@media (min-width: 720px) {
+  .report-photos { grid-template-columns: 1fr 1fr; }
+}
+
+@media print {
+  body { background: #fff !important; }
+  .wrap > :not(#battle-report) { display: none !important; }
+  #battle-report {
+    position: static;
+    overflow: visible;
+    padding: 0;
+    background: none;
+  }
+  .report-actions, .copy-fallback, .no-print { display: none !important; }
+  .report-sheet { width: auto; }
+  .report-card { box-shadow: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+}

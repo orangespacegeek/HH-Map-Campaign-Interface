@@ -134,7 +134,7 @@ const crypto = require("crypto");
 const { URL } = require("url");
 const { createCalthApi } = require("./calth");
 
-const PORT = Number(process.env.PORT) || 3847;
+const PORT = process.env.PORT === undefined || process.env.PORT === "" ? 3847 : Number(process.env.PORT);
 const HOST = process.env.HOST || "0.0.0.0";
 const ROOT = __dirname;
 
@@ -1563,6 +1563,92 @@ function staticCacheControl(req, ext) {
   } catch (_) {}
   if (versioned) return "public, max-age=31536000, immutable";
   return "public, max-age=0, must-revalidate";
+}
+
+// Unlisted Calth pages and assets. Admin only.
+// Approach notes: https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/main/docs/calth-frontend.md
+const CALTH_FILES = new Set([
+  "index.html",
+  "denied.html",
+  "css/styles.css",
+  "data/campaign.js",
+  "js/app.js",
+  "js/server-api.js",
+  "js/rules.js",
+  "js/photos.js",
+  "js/photo-image.js",
+  "js/report.js",
+  "js/report-image.js",
+  "js/save-queue.js"
+]);
+
+function calthRelPath(pathname) {
+  if (pathname === "/calth" || pathname === "/calth/") return "index.html";
+  if (!pathname.startsWith("/calth/")) return null;
+  const rel = pathname.slice("/calth/".length);
+  if (!rel || rel.includes("..") || rel.startsWith(".") || rel.includes("\\")) return null;
+  return rel;
+}
+
+function sendCalthHtml(res, status, html) {
+  res.writeHead(status, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "X-Robots-Tag": "noindex, nofollow"
+  });
+  res.end(html);
+}
+
+function serveCalth(req, res, pathname) {
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    res.writeHead(405, {
+      Allow: "GET, HEAD",
+      "Cache-Control": "no-store",
+      "X-Robots-Tag": "noindex, nofollow"
+    });
+    res.end("Method not allowed");
+    return;
+  }
+  const rel = calthRelPath(pathname);
+  if (!rel || !CALTH_FILES.has(rel)) {
+    res.writeHead(404, { "X-Robots-Tag": "noindex, nofollow" });
+    res.end("Not found");
+    return;
+  }
+  const auth = getSession(req);
+  if (!auth) {
+    res.writeHead(302, {
+      Location: "/login.html?next=/calth",
+      "Cache-Control": "no-store",
+      "X-Robots-Tag": "noindex, nofollow"
+    });
+    res.end();
+    return;
+  }
+  if (auth.account.role !== "campaign_admin") {
+    const denied = fs.readFileSync(path.join(ROOT, "calth", "denied.html"), "utf8");
+    sendCalthHtml(res, 403, denied);
+    return;
+  }
+  const fp = path.join(ROOT, "calth", rel);
+  if (!fs.existsSync(fp) || !fs.statSync(fp).isFile()) {
+    res.writeHead(404, { "X-Robots-Tag": "noindex, nofollow" });
+    res.end("Not found");
+    return;
+  }
+  const ext = path.extname(fp).toLowerCase();
+  if (ext === ".html") {
+    sendCalthHtml(res, 200, fs.readFileSync(fp, "utf8"));
+    return;
+  }
+  res.writeHead(200, {
+    "Content-Type": PUBLIC_TYPES[ext] || "application/javascript; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "X-Robots-Tag": "noindex, nofollow"
+  });
+  fs.createReadStream(fp).pipe(res);
 }
 
 function serveStatic(req, res, pathname) {
@@ -7326,7 +7412,15 @@ const server = http.createServer(async (req, res) => {
   let pathname = "/";
   try {
     const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
-    pathname = decodeURIComponent(url.pathname);
+    try {
+      pathname = decodeURIComponent(url.pathname);
+    } catch (err) {
+      if (err instanceof URIError) {
+        send(res, 400, { error: "Bad request" });
+        return;
+      }
+      throw err;
+    }
     logRequest(req, res, pathname, started);
     if (pathname === "/health" || pathname === "/api/health") {
       send(res, 200, { ok: true, service: "sunset-heresy" });
@@ -7334,6 +7428,10 @@ const server = http.createServer(async (req, res) => {
     }
     if (pathname.startsWith("/api/")) {
       await handleApi(req, res, pathname);
+      return;
+    }
+    if (pathname === "/calth" || pathname === "/calth/" || pathname.startsWith("/calth/")) {
+      serveCalth(req, res, pathname);
       return;
     }
     serveStatic(req, res, pathname);
@@ -7358,7 +7456,8 @@ function startServer() {
   runAutoAdvanceSafe();
   setInterval(runAutoAdvanceSafe, AUTO_ADVANCE_INTERVAL_MS);
   server.listen(PORT, HOST, () => {
-    console.log(`Sunset Heresy server http://${HOST === "0.0.0.0" ? "localhost" : HOST}:${PORT}`);
+    const bound = server.address() && server.address().port;
+    console.log(`Sunset Heresy server http://${HOST === "0.0.0.0" ? "localhost" : HOST}:${bound || PORT}`);
     console.log(`Data directory: ${DATA}`);
     console.log(`Roles: visitor (public) · player · campaign_admin`);
     console.log(`Login: POST /api/auth/login  ·  Signup: POST /api/auth/signup  ·  Me: GET /api/auth/me`);
