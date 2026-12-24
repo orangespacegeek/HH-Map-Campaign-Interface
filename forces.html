@@ -57,6 +57,9 @@ button {     padding: var(--space-5) 0.9rem;  font-size: 0.85rem; font-weight: 5
       padding: var(--space-3) var(--space-6); border-radius: var(--radius); font-size: 0.82rem; min-width: 8rem;
     }
     .action-row input { flex: 1; min-width: 10rem; }
+    .action-row .field-note { flex: 1 1 100%; margin: 0; }
+    .action-row select:disabled { opacity: 1; color: var(--muted); }
+    #act-fortify-player[hidden] { display: none !important; }
 
     .side-readout { margin: var(--space-2) 0 0; font-size: 0.85rem; line-height: 1.4; color: var(--text); }
 
@@ -155,9 +158,11 @@ button {     padding: var(--space-5) 0.9rem;  font-size: 0.85rem; font-weight: 5
           <button type="button" id="btn-reinforce">Reinforce +1 strength</button>
         </div>
         <div class="action-row" data-phase="Logistics">
-          <label>Fortify (1 action)</label>
-          <select id="act-fortify-sys"></select>
+          <label for="act-fortify-sys">Fortify (1 action)</label>
+          <select id="act-fortify-player" hidden aria-label="Player to act as"></select>
+          <select id="act-fortify-sys" aria-describedby="act-fortify-reason"></select>
           <button type="button" id="btn-fortify">Fortify system</button>
+          <p class="field-note" id="act-fortify-reason" hidden></p>
         </div>
         <div class="action-row" data-phase="Logistics">
           <label>Generate Force (2 actions)</label>
@@ -334,6 +339,7 @@ button {     padding: var(--space-5) 0.9rem;  font-size: 0.85rem; font-weight: 5
 
   <script src="js/api.js"></script>
   <script src="js/journal-layout.js"></script>
+  <script src="js/fortify-systems.js"></script>
   <script>
     let forces = [];
     let players = [];
@@ -756,6 +762,83 @@ button {     padding: var(--space-5) 0.9rem;  font-size: 0.85rem; font-weight: 5
       return forces.filter(f => f.status === "active" && Number(f.player_id) === Number(pid));
     }
 
+    function syncFortifyActorSelect() {
+      const sel = document.getElementById("act-fortify-player");
+      if (!sel) return;
+      const admin = SH.role === "campaign_admin";
+      sel.hidden = !admin;
+      if (!admin) {
+        sel.innerHTML = "";
+        return;
+      }
+      const prev = sel.value;
+      sel.innerHTML = "";
+      const blank = document.createElement("option");
+      blank.value = "";
+      blank.textContent = "Act as player";
+      sel.appendChild(blank);
+      players
+        .filter((p) => p.allegiance === "Loyalist" || p.allegiance === "Traitor")
+        .forEach((p) => {
+          const o = document.createElement("option");
+          o.value = p.player_id;
+          o.textContent = p.display_name || p.player_name || ("Player " + p.player_id);
+          sel.appendChild(o);
+        });
+      if (prev && [...sel.options].some((o) => o.value === prev)) sel.value = prev;
+    }
+
+    function fortifyActor() {
+      if (SH.role === "campaign_admin") {
+        const sel = document.getElementById("act-fortify-player");
+        const id = sel && sel.value ? Number(sel.value) : null;
+        if (!id) return null;
+        return players.find((p) => Number(p.player_id) === id) || null;
+      }
+      const user = SH.user || {};
+      if (user.player_id == null || user.player_id === "") return null;
+      const row = players.find((p) => Number(p.player_id) === Number(user.player_id));
+      if (row) return row;
+      if (user.player && Number(user.player.player_id) === Number(user.player_id)) return user.player;
+      return { player_id: user.player_id, allegiance: user.player && user.player.allegiance };
+    }
+
+    function renderFortifyPicker() {
+      const sel = document.getElementById("act-fortify-sys");
+      const btn = document.getElementById("btn-fortify");
+      const note = document.getElementById("act-fortify-reason");
+      if (!sel || !btn || !window.FortifySystems) return;
+      syncFortifyActorSelect();
+      const state = FortifySystems.fortifyPickerState(systemsLive, forces, fortifyActor(), SH.role);
+      if (state.disabled) {
+        sel.innerHTML = "";
+        const option = document.createElement("option");
+        option.value = "";
+        option.textContent = state.optionLabel;
+        sel.appendChild(option);
+        sel.disabled = true;
+        btn.disabled = true;
+        if (note) {
+          note.hidden = false;
+          note.textContent = state.reason;
+        }
+        return;
+      }
+      sel.disabled = false;
+      btn.disabled = false;
+      if (note) {
+        note.hidden = true;
+        note.textContent = "";
+      }
+      fillSelect(
+        sel,
+        state.systems,
+        "sys_id",
+        (s) => s.sys_name + " (" + FortifySystems.controllerOf(s) + ", dur " + FortifySystems.durabilityOf(s) + ")",
+        "Select system"
+      );
+    }
+
     function refreshMoveDests() {
       const forceId = Number(document.getElementById("act-move-force").value);
       const force = forces.find(f => Number(f.force_id) === forceId);
@@ -837,13 +920,7 @@ button {     padding: var(--space-5) 0.9rem;  font-size: 0.85rem; font-weight: 5
         f => `#${f.force_id} ${f.force_name} @ ${systemName(f.sys_id)}${f.dest_sys_id ? " → " + systemName(f.dest_sys_id) : ""}`,
         "Select force"
       );
-      fillSelect(
-        document.getElementById("act-fortify-sys"),
-        systemsLive,
-        "sys_id",
-        s => `${s.sys_name} (${s.sys_controller || "?"}, dur ${s.sys_durability != null ? s.sys_durability : 5})`,
-        "Select system"
-      );
+      renderFortifyPicker();
       fillSelect(
         document.getElementById("act-generate-sys"),
         systemsLive,
@@ -866,6 +943,7 @@ button {     padding: var(--space-5) 0.9rem;  font-size: 0.85rem; font-weight: 5
     }
 
     document.getElementById("act-move-force").addEventListener("change", refreshMoveDests);
+    document.getElementById("act-fortify-player").addEventListener("change", renderFortifyPicker);
 
     async function runAction(fn) {
       try {
@@ -884,9 +962,18 @@ button {     padding: var(--space-5) 0.9rem;  font-size: 0.85rem; font-weight: 5
       runAction(() => SH.reinforceForce(id));
     });
     document.getElementById("btn-fortify").addEventListener("click", () => {
-      const id = Number(document.getElementById("act-fortify-sys").value);
+      const sel = document.getElementById("act-fortify-sys");
+      if (!sel || sel.disabled) return;
+      const id = Number(sel.value);
       if (!id) return showToast("Select a system");
-      runAction(() => SH.fortifySystem(id));
+      const extra = {};
+      if (SH.role === "campaign_admin") {
+        const actor = fortifyActor();
+        if (!actor) return showToast("Select the player you are acting as");
+        extra.player_id = Number(actor.player_id);
+        extra.spend = false;
+      }
+      runAction(() => SH.fortifySystem(id, extra));
     });
     document.getElementById("btn-generate").addEventListener("click", () => {
       const id = Number(document.getElementById("act-generate-sys").value);
