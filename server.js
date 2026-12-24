@@ -1565,6 +1565,82 @@ function staticCacheControl(req, ext) {
   return "public, max-age=0, must-revalidate";
 }
 
+// Unlisted Calth pages and assets. Admin only.
+// Approach notes: https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/main/docs/calth-frontend.md
+const CALTH_FILES = new Set([
+  "index.html",
+  "denied.html",
+  "css/styles.css",
+  "data/campaign.js",
+  "js/app.js",
+  "js/server-api.js",
+  "js/rules.js",
+  "js/photos.js",
+  "js/photo-image.js",
+  "js/report.js",
+  "js/report-image.js"
+]);
+
+function calthRelPath(pathname) {
+  if (pathname === "/calth" || pathname === "/calth/") return "index.html";
+  if (!pathname.startsWith("/calth/")) return null;
+  const rel = pathname.slice("/calth/".length);
+  if (!rel || rel.includes("..") || rel.startsWith(".") || rel.includes("\\")) return null;
+  return rel;
+}
+
+function sendCalthHtml(res, status, html) {
+  res.writeHead(status, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "X-Robots-Tag": "noindex, nofollow"
+  });
+  res.end(html);
+}
+
+function serveCalth(req, res, pathname) {
+  const rel = calthRelPath(pathname);
+  if (!rel || !CALTH_FILES.has(rel)) {
+    res.writeHead(404, { "X-Robots-Tag": "noindex, nofollow" });
+    res.end("Not found");
+    return;
+  }
+  const auth = getSession(req);
+  if (!auth) {
+    res.writeHead(302, {
+      Location: "/login.html?next=/calth",
+      "Cache-Control": "no-store",
+      "X-Robots-Tag": "noindex, nofollow"
+    });
+    res.end();
+    return;
+  }
+  if (auth.account.role !== "campaign_admin") {
+    const denied = fs.readFileSync(path.join(ROOT, "calth", "denied.html"), "utf8");
+    sendCalthHtml(res, 403, denied);
+    return;
+  }
+  const fp = path.join(ROOT, "calth", rel);
+  if (!fs.existsSync(fp) || !fs.statSync(fp).isFile()) {
+    res.writeHead(404, { "X-Robots-Tag": "noindex, nofollow" });
+    res.end("Not found");
+    return;
+  }
+  const ext = path.extname(fp).toLowerCase();
+  if (ext === ".html") {
+    sendCalthHtml(res, 200, fs.readFileSync(fp, "utf8"));
+    return;
+  }
+  res.writeHead(200, {
+    "Content-Type": PUBLIC_TYPES[ext] || "application/javascript; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "X-Robots-Tag": "noindex, nofollow"
+  });
+  fs.createReadStream(fp).pipe(res);
+}
+
 function serveStatic(req, res, pathname) {
   let rel = pathname === "/" ? "/index.html" : String(pathname || "/");
   rel = path.posix.normalize(rel);
@@ -7334,6 +7410,10 @@ const server = http.createServer(async (req, res) => {
     }
     if (pathname.startsWith("/api/")) {
       await handleApi(req, res, pathname);
+      return;
+    }
+    if (pathname === "/calth" || pathname === "/calth/" || pathname.startsWith("/calth/")) {
+      serveCalth(req, res, pathname);
       return;
     }
     serveStatic(req, res, pathname);

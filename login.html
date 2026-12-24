@@ -401,7 +401,10 @@ main {
           password: document.getElementById("password").value
         });
         showMsg("Signed in as " + (me.label || me.role) + ".", true);
-        const dest = me.role === "campaign_admin" ? "player_admin.html" : "index.html";
+        const next = new URLSearchParams(location.search).get("next");
+        const dest = next === "/calth" && me.role === "campaign_admin"
+          ? "/calth"
+          : me.role === "campaign_admin" ? "player_admin.html" : "index.html";
         setTimeout(() => { location.href = dest; }, 600);
       } catch (err) {
         showMsg(err.message || "Login failed", false);
