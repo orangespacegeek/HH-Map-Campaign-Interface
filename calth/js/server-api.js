@@ -1,7 +1,5 @@
-/**
- * Server client for the Calth campaign API.
- * Approach notes: https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/main/docs/calth-frontend.md
- */
+// Server client for the Calth campaign API.
+// Approach notes: https://github.com/orangespacegeek/HH-Map-Campaign-Interface/blob/main/docs/calth-frontend.md
 
 export const STORAGE_KEY = "calth-campaign.v1";
 

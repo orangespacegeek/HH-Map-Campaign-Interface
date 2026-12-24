@@ -678,10 +678,12 @@ function cancelImportPreview() {
 }
 
 async function confirmPendingImport() {
-  if (!importPreview?.import_token) return;
+  const token = importPreview?.import_token;
+  if (!token) return;
   await saves.enqueue(async () => {
+    if (importPreview?.import_token !== token) return;
     try {
-      await confirmImport(importPreview.import_token);
+      await confirmImport(token);
       importPreview = null;
       state = await loadState();
       canSave = true;
@@ -735,10 +737,14 @@ async function onReset() {
     state = emptyState();
     try {
       const saved = await saveState(cloneState(state));
-      if (shouldApplySave(started, saves.current())) state = saved;
-      revokePhotoUrls();
-      openDetails = new Set();
-      flash = { type: "ok", text: "The campaign on the server has been reset." };
+      if (shouldApplySave(started, saves.current())) {
+        state = saved;
+        revokePhotoUrls();
+        openDetails = new Set();
+        flash = { type: "ok", text: "The campaign on the server has been reset." };
+      } else {
+        await hydratePhotos();
+      }
     } catch (error) {
       if (shouldApplySave(started, saves.current())) state = previous;
       flash = { type: "error", text: "Reset failed. The campaign on screen was left as it was. " + handleApiError(error) };
@@ -1038,11 +1044,16 @@ async function addGamePhotos(gameId, files) {
       problems.push(`A game can hold ${MAX_PHOTOS} photographs.`);
       break;
     }
-    let uploadedId = null;
+    let prepared = null;
+    let saved = null;
     try {
-      const prepared = await preparePhoto(file);
-      const saved = await uploadPhoto(prepared.bytes, prepared.type);
-      uploadedId = saved.id;
+      prepared = await preparePhoto(file);
+      saved = await uploadPhoto(prepared.bytes, prepared.type);
+    } catch (error) {
+      problems.push(handleApiError(error) || "A picture could not be saved.");
+      continue;
+    }
+    await saves.enqueue(async () => {
       const result = addPhoto(state, gameId, { id: saved.id, caption: "", include: true });
       if (!result.ok) {
         problems.push(result.error);
@@ -1051,22 +1062,13 @@ async function addGamePhotos(gameId, files) {
         } catch (error) {
           if (!error || error.status !== 404) problems.push(handleApiError(error));
         }
-        break;
+        return;
       }
       state = result.state;
       saves.markEdit();
       photoUrls.set(saved.id, URL.createObjectURL(new Blob([prepared.bytes], { type: prepared.type })));
-      uploadedId = null;
-    } catch (error) {
-      if (uploadedId) {
-        try {
-          await deletePhotoFile(uploadedId);
-        } catch (cleanupError) {
-          if (!cleanupError || cleanupError.status !== 404) problems.push(handleApiError(cleanupError));
-        }
-      }
-      problems.push(handleApiError(error) || "A picture could not be saved.");
-    }
+      await persistState();
+    });
   }
   if (canSave) {
     await saves.enqueue(() => persistState());
@@ -1091,18 +1093,21 @@ async function removeGamePhoto(gameId, id) {
         const saved = await saveState(cloneState(state));
         if (shouldApplySave(started, saves.current())) state = saved;
       }
-      const url = photoUrls.get(id);
-      if (url) URL.revokeObjectURL(url);
-      photoUrls.delete(id);
-      try {
-        await deletePhotoFile(id);
-      } catch (error) {
-        if (!error || error.status !== 404) throw error;
-      }
-      flash = { type: "ok", text: "Photograph deleted." };
     } catch (error) {
       if (shouldApplySave(started, saves.current())) state = previous;
       flash = { type: "error", text: "The photograph is still listed. " + handleApiError(error) };
+      render();
+      return;
+    }
+    const url = photoUrls.get(id);
+    if (url) URL.revokeObjectURL(url);
+    photoUrls.delete(id);
+    try {
+      await deletePhotoFile(id);
+      flash = { type: "ok", text: "Photograph deleted." };
+    } catch (error) {
+      if (error && error.status === 404) flash = { type: "ok", text: "Photograph deleted." };
+      else flash = { type: "warn", text: "The photograph is no longer listed, but the file could not be deleted. " + handleApiError(error) };
     }
     render();
   });
