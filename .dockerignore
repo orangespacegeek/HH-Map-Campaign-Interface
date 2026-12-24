@@ -7,4 +7,5 @@ data/invites.json
 data/notifications.json
 data/feedback.json
 data/*.tmp-*
+data/calth/
 *.log

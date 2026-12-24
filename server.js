@@ -44,8 +44,17 @@
  *   POST /api/feedback                 (logged in) { message, page? }
  *   GET  /api/feedback                 (campaign_admin)
  *   GET  /api/admin/backup             (campaign_admin) campaign JSON download
+ *   GET  /api/admin/backup/archive     (campaign_admin) zip of Sunset JSON + Calth state/photos
  *   POST /api/admin/backup/preview     (campaign_admin) backup JSON → summary, no writes
  *   POST /api/admin/backup/restore     (campaign_admin) { confirm: "RESTORE", restore_token }
+ *   GET  /api/calth/state              (campaign_admin) Calth campaign state
+ *   PUT  /api/calth/state              (campaign_admin) save Calth campaign state
+ *   POST /api/calth/photos             (campaign_admin) upload a battle photo
+ *   GET  /api/calth/photos/:id         (campaign_admin) read a battle photo
+ *   DELETE /api/calth/photos/:id       (campaign_admin) delete a battle photo
+ *   GET  /api/calth/export             (campaign_admin) Calth JSON or zip backup
+ *   POST /api/calth/import?preview=1   (campaign_admin) preview a Calth JSON or zip import
+ *   POST /api/calth/import             (campaign_admin) { confirm: "IMPORT", import_token }
  *   POST /api/campaign/reset           (campaign_admin) { confirm: "RESET", keep_map?, keep_control? }
  *   POST /api/campaign/begin           (campaign_admin) leave Muster for Turn 1 Logistics
  *   GET  /api/campaign/muster          (campaign_admin) sides, forces, and balance counts
@@ -104,6 +113,9 @@
  *     links to that site's campaign map. Unset omits the link. Not hardcoded.
  *   MAX_BODY_BYTES (default 1048576)
  *   RESTORE_MAX_BYTES (default 8388608) cap for backup preview and restore uploads
+ *   CALTH_PHOTO_MAX_BYTES (default 5242880) per Calth photograph
+ *   CALTH_PHOTOS_MAX_BYTES (default 83886080) total Calth photographs
+ *   CALTH_IMPORT_MAX_BYTES (default 33554432) Calth JSON/zip import cap
  *   PASSWORD_RESET_TTL_MS (default 72 hours) lifetime of a one-time code for an
  *     account that has no password. A code for an account that already has a
  *     password expires after 24 hours and does not use this setting.
@@ -120,6 +132,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { URL } = require("url");
+const { createCalthApi } = require("./calth");
 
 const PORT = Number(process.env.PORT) || 3847;
 const HOST = process.env.HOST || "0.0.0.0";
@@ -6795,6 +6808,23 @@ function handleBackup(req, res) {
   });
 }
 
+function handleBackupArchive(req, res) {
+  const auth = getSession(req);
+  const gate = requireRole(auth, ["campaign_admin"]);
+  if (!gate.ok) return send(res, gate.status, { error: gate.error });
+  const day = new Date().toISOString().slice(0, 10);
+  const zip = calthApi.packAdminArchive(backupPayload());
+  res.writeHead(200, {
+    "Content-Type": "application/zip",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Disposition": 'attachment; filename="sunset-heresy-backup-' + day + '.zip"',
+    "Content-Length": String(zip.length),
+    ...corsHeaders(req)
+  });
+  res.end(zip);
+}
+
 async function readBackupBody(req) {
   return readBody(req, { limit: restoreMaxBytes(), tooBig: "Backup file is too large" });
 }
@@ -6881,6 +6911,16 @@ async function handlePublic(req, res, parts, method) {
   return send(res, 404, { error: "Unknown public collection" });
 }
 
+const calthApi = createCalthApi({
+  DATA,
+  getSession,
+  requireRole,
+  send,
+  httpError,
+  atomicWrite,
+  corsHeaders
+});
+
 async function handleApi(req, res, pathname) {
   const parts = pathname.replace(/^\/api\//, "").split("/").filter(Boolean);
   const method = req.method;
@@ -6918,6 +6958,10 @@ async function handleApi(req, res, pathname) {
   if (parts[0] === "admin" && parts[1] === "backup" && parts.length === 2 && method === "GET") {
     return handleBackup(req, res);
   }
+  if (parts[0] === "admin" && parts[1] === "backup" && parts[2] === "archive" && parts.length === 3 && method === "GET") {
+    return handleBackupArchive(req, res);
+  }
+  if (parts[0] === "calth") return calthApi.handle(req, res, parts, method);
   if (parts[0] === "admin" && parts[1] === "backup" && parts[2] === "preview" && parts.length === 3) {
     if (method !== "POST") return send(res, 405, { error: "Method not allowed" });
     return handleBackupPreview(req, res);
